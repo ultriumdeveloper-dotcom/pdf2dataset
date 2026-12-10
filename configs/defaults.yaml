@@ -1,0 +1,74 @@
+# =====================================================================================
+# defaults.yaml - settings shared by EVERY agent and EVERY PDF.
+#
+# How configs combine (later files override earlier ones, key by key):
+#
+#     configs/defaults.yaml            <- this file: pipeline settings, LLM, checks
+#   + configs/llm/<name>.yaml          <- which LLM writes the pairs   (--llm)
+#   + configs/agents/<agent>.yaml      <- what that agent must learn    (--agent)
+#   + configs/sources/<source>.yaml    <- one PDF: title, licence, pages (--source)
+#
+# So a new PDF for an existing agent only needs a small sources/ file, and a new agent
+# only needs an agents/ file. You rarely edit this file.
+# =====================================================================================
+
+# --- Stage 1: extract ---------------------------------------------------------------
+extract:
+  # auto = use the PDF's own text; send a page to OCR only when it has fewer than
+  #        min_text_chars characters (a scan or photo)
+  # text = never OCR          ocr = OCR every page (e.g. layout-heavy guideline PDFs)
+  mode: auto
+  min_text_chars: 200
+  first_page: 1            # set per source to skip covers and contents pages
+  last_page: null          # null = last page of the PDF
+
+# Unlimited-OCR (github.com/baidu/Unlimited-OCR). Only used for pages that need OCR.
+# Start its SGLang server first (README section 3b), then set enabled: true.
+ocr:
+  enabled: false
+  base_url: http://127.0.0.1:10000/v1   # host:port of the Unlimited-OCR SGLang server
+  model: Unlimited-OCR-2
+  repo_dir: ~/flash/Unlimited-OCR        # git clone of the repo; its converter is imported from here
+  dpi: 200                               # page render resolution sent to the model
+  max_tokens: 8192
+  timeout_s: 600
+
+# --- Stage 2: chunk -------------------------------------------------------------------
+chunk:
+  min_words: 300           # a passage is closed once it passes this and a new section starts
+  max_words: 600           # hard upper limit per passage
+  min_keep_words: 80       # shorter leftovers are dropped
+  skip_patterns: []        # regex: drop any paragraph that matches
+  strip_patterns: []       # regex: cut matching text out of a line (page refs, footers)
+  ignore_headings: []      # lines that look like headings but are not section names
+
+# --- Stage 3: generate - the LLM itself is chosen with --llm (configs/llm/) --------
+generate:
+  pairs_per_passage: 5
+  concurrency: 8           # parallel requests to the LLM server
+  # pair_types, domain and extra_rules come from the agent profile
+
+# --- Stage 4: validate ------------------------------------------------------------------
+validate:
+  question_words: [5, 250]
+  answer_words: [5, 400]
+  min_answer_overlap: 0.5          # share of the answer's content words found in the passage
+  near_duplicate_jaccard: 0.8      # 0-1; higher = only reject very close duplicates
+  # Rules that hold for EVERY agent (TPG 2020: AI must not prescribe, dose or counsel).
+  # Agent profiles ADD to this list (see "append" below).
+  # (Dose-schedule wording is banned in each agent profile, except Medication and
+  #  Drug Interactions, which must be able to quote reference doses from the source.)
+  banned_patterns:
+    - "\\byou should (take|start|stop)\\b"
+    - "\\bI (diagnose|prescribe)\\b"
+    - "\\byou (have|are suffering from) [a-z ]{3,40}(disease|syndrome|cancer|disorder)\\b"
+
+# --- Stage 5: split ---------------------------------------------------------------------
+split:
+  test_fraction: 0.05      # share of PASSAGES held out (all their pairs go with them)
+  seed: 20261210           # fixed, so the same input always gives the same split
+
+# Keys whose lists are ADDED to (not replaced) when a later file sets them.
+append:
+  - validate.banned_patterns
+  - generate.extra_rules

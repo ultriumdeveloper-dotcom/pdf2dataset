@@ -1,0 +1,21 @@
+# Source profile: ONE PDF. Copy this file for every new book or guideline.
+# It says which agent the PDF trains, where the PDF is, its licence, and any
+# book-specific clean-up. It is merged last, so it can override anything.
+
+doc_id: robbins_review_4e          # short unique name; used for output folders and pair ids
+agent: pathology                   # which configs/agents/<name>.yaml to use
+pdf: ~/flash/books/Robbins_Pathology_Edward_C_Klatt.pdf   # full path to your copy of the PDF
+
+source:
+  title: "Robbins and Cotran Review of Pathology, 4th ed."
+  publisher: "Elsevier"
+  # REQUIRED. The run stops if this is blank. Must match licence_register.csv.
+  licence: "permission_for_ai_training (licence_register.csv: robbins_review_4e)"
+
+extract:
+  first_page: 14                   # skip cover, copyright and contents pages
+
+chunk:
+  strip_patterns:                  # this book's page cross-references, e.g. "PBD9 28-29"
+    - "\\b(PBD|BP|AP)\\d+\\s+[\\d–-]+(\\s*,\\s*[\\d–-]+)*"
+  ignore_headings: [ANSWERS, CHAPTER]

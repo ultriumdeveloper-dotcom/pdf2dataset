@@ -1,0 +1,24 @@
+# Agent profile: Drug Interactions agent  (folder drug_interactions_agent/ in the Blueprint)
+# Defines WHAT this agent learns from its PDFs: the kinds of question-and-answer pairs,
+# extra safety rules, and the system prompt stored with every training pair.
+# It is merged on top of configs/defaults.yaml; any key from there can be overridden here.
+# Temperature 0.1 is the Blueprint's runtime temperature for this agent (for reference).
+agent: drug_interactions_agent
+generate:
+  domain: drug interactions (drug-drug, drug-food, drug-herb, CYP450)
+  pair_types:
+    explanation: Ask what something in the passage is or means; answer by explaining it.
+    verdict: 'State a claim about the passage (true or subtly false) and ask whether it is plausible; answer starting
+      with ''Verdict: supports.'' or ''Verdict: contradicts.'' and explain using the passage.'
+    abstain: 'Ask something the passage does NOT answer; answer starting with ''Verdict: cannot_assess.'' and say
+      what information is missing.'
+    interaction: Ask what happens when two agents in the passage are combined; answer with the effect and its mechanism.
+    severity: Ask how serious an interaction in the passage is and what the passage says to do about it (for clinicians).
+  extra_rules:
+  - Never tell a patient to stop or change a medicine.
+  - Write for medical professionals, in clear English.
+validate:
+  banned_patterns: []
+output:
+  system_prompt: You are the Drug Interactions agent of Ultrium AI. Answer from established medical knowledge, precisely.
+    Quote doses only as reference information; never advise a patient to take, stop or change a medicine.

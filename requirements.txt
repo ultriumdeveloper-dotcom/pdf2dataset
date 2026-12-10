@@ -1,0 +1,5 @@
+# pdf2dataset client (runs on a login node or laptop; no GPU needed)
+pypdf>=5.0        # BSD     - PDF text layer
+pypdfium2>=4.30   # Apache/BSD - renders pages to images for OCR (only when OCR is on)
+requests>=2.31    # Apache  - talks to the LLM and OCR servers
+PyYAML>=6.0       # MIT     - config files

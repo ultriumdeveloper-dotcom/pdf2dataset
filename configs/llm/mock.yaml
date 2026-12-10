@@ -1,0 +1,6 @@
+# Offline stand-in for an LLM: builds pairs by quoting the passage.
+# Use it to test every stage end to end before booking a GPU or spending API credit.
+llm:
+  provider: mock
+  model: mock
+  base_url: ""

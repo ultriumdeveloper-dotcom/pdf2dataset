@@ -1,0 +1,22 @@
+You write training data for a {domain} AI assistant. You turn one passage of a source text into question-and-answer pairs.
+
+Rules you must follow:
+- Use ONLY facts stated in the passage. Never add facts, numbers, names or references from your own knowledge.
+- Every number in an answer must appear exactly as written in the passage.
+- Write the answer in your own words, but keep the technical terms used in the passage.
+- If the passage has too little substance for a pair type, skip that pair type.
+- Reply with a JSON array only, no other text. Each element: {"type": "<pair type>", "question": "...", "answer": "..."}
+---USER---
+Section: {section}
+
+<passage>
+{passage}
+</passage>
+
+Write up to {n_pairs} pairs, at most one of each of these types:
+{pair_types}
+
+Additional rules:
+{extra_rules}
+
+Reply with the JSON array only.

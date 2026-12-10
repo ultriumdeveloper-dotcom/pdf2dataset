@@ -1,0 +1,16 @@
+# xAI's hosted Grok API (same request format as OpenAI).
+# Set the key in your shell, never in this file:
+#   PowerShell:  $env:XAI_API_KEY = "<your key>"      bash:  export XAI_API_KEY=<your key>
+# BEFORE USING: the IIT plan forbids sending non-public content to hosted AI APIs, and
+# xAI's terms on using outputs to train other models must be checked (README section 6).
+llm:
+  provider: openai_compatible
+  base_url: https://api.x.ai/v1
+  model: grok-4                  # use a model name your xAI account lists
+  api_key: ${XAI_API_KEY}
+  temperature: 0.3
+  max_tokens: 2048
+  timeout_s: 300
+  max_retries: 6
+generate:
+  concurrency: 4                 # stay under the API rate limit

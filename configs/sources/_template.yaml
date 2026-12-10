@@ -1,0 +1,19 @@
+# TEMPLATE source profile. Copy to configs/sources/<doc_id>.yaml and fill in.
+# Files whose name starts with "_" are skipped by the batch command.
+
+doc_id: CHANGE_ME                  # short, unique, no spaces (e.g. harrison_21e)
+agent: CHANGE_ME                   # one of configs/agents/*.yaml (e.g. diagnosis)
+pdf: CHANGE_ME.pdf                 # full path to the PDF
+
+source:
+  title: ""
+  publisher: ""
+  licence: ""                      # REQUIRED: the licence_register.csv status for this title
+
+extract:
+  first_page: 1                    # first page with real content
+  # mode: ocr                      # uncomment for scanned PDFs (needs the OCR server)
+
+chunk:
+  strip_patterns: []               # regex for running clutter in this PDF
+  ignore_headings: []

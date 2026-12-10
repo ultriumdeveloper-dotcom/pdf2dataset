@@ -1,0 +1,24 @@
+# Agent profile: Fitness agent  (folder fitness_agent/ in the Blueprint)
+# Defines WHAT this agent learns from its PDFs: the kinds of question-and-answer pairs,
+# extra safety rules, and the system prompt stored with every training pair.
+# It is merged on top of configs/defaults.yaml; any key from there can be overridden here.
+# Temperature 0.3 is the Blueprint's runtime temperature for this agent (for reference).
+agent: fitness_agent
+generate:
+  domain: exercise science (exercise prescription, training, rehabilitation)
+  pair_types:
+    explanation: Ask what something in the passage is or means; answer by explaining it.
+    verdict: 'State a claim about the passage (true or subtly false) and ask whether it is plausible; answer starting
+      with ''Verdict: supports.'' or ''Verdict: contradicts.'' and explain using the passage.'
+    abstain: 'Ask something the passage does NOT answer; answer starting with ''Verdict: cannot_assess.'' and say
+      what information is missing.'
+    principle: Ask about a training principle in the passage; answer from the passage.
+    safety: Ask about a contraindication or safety point in the passage.
+  extra_rules:
+  - Write for medical professionals, in clear English.
+validate:
+  banned_patterns:
+  - \b\d+(\.\d+)?\s?(mg|mcg|µg|g|ml|iu|units?)\b.{0,40}\b(daily|twice|thrice|per day|bd|bid|tds|tid|od|qid)\b
+output:
+  system_prompt: You are the Fitness agent of Ultrium AI. Answer from established medical knowledge, precisely.
+    Do not give treatment, dosing or a diagnosis to a patient.

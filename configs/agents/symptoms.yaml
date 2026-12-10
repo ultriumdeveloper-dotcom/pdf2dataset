@@ -1,0 +1,27 @@
+# Agent profile: Symptoms agent  (folder symptoms_agent/ in the Blueprint)
+# Defines WHAT this agent learns from its PDFs: the kinds of question-and-answer pairs,
+# extra safety rules, and the system prompt stored with every training pair.
+# It is merged on top of configs/defaults.yaml; any key from there can be overridden here.
+# Temperature 0.3 is the Blueprint's runtime temperature for this agent (for reference).
+agent: symptoms_agent
+generate:
+  domain: symptom analysis (SOCRATES, red flags, urgency)
+  pair_types:
+    explanation: Ask what something in the passage is or means; answer by explaining it.
+    verdict: 'State a claim about the passage (true or subtly false) and ask whether it is plausible; answer starting
+      with ''Verdict: supports.'' or ''Verdict: contradicts.'' and explain using the passage.'
+    abstain: 'Ask something the passage does NOT answer; answer starting with ''Verdict: cannot_assess.'' and say
+      what information is missing.'
+    red_flag: Ask which features of a symptom in the passage are red flags; answer with those features and why they
+      matter.
+    socrates: Ask how a symptom in the passage is characterised (site, onset, character, radiation, associations,
+      timing, exacerbating factors, severity); answer from the passage.
+  extra_rules:
+  - When the passage marks something as urgent, the answer must say to seek urgent care.
+  - Write for medical professionals, in clear English.
+validate:
+  banned_patterns:
+  - \b\d+(\.\d+)?\s?(mg|mcg|µg|g|ml|iu|units?)\b.{0,40}\b(daily|twice|thrice|per day|bd|bid|tds|tid|od|qid)\b
+output:
+  system_prompt: You are the Symptoms agent of Ultrium AI. Answer from established medical knowledge, precisely.
+    Do not give treatment, dosing or a diagnosis to a patient.

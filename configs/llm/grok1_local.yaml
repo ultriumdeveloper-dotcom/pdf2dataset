@@ -1,0 +1,11 @@
+# Grok-1 (Apache 2.0) on a Pragya GPU node, served by SGLang (README section 3a).
+# Nothing leaves IIT. Change base_url to the node the server runs on.
+llm:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:30000/v1
+  model: xai-org/grok-1
+  api_key: ""
+  temperature: 0.3
+  max_tokens: 2048
+  timeout_s: 600
+  max_retries: 4

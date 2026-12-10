@@ -1,0 +1,24 @@
+# Agent profile: Medication agent  (folder medication_agent/ in the Blueprint)
+# Defines WHAT this agent learns from its PDFs: the kinds of question-and-answer pairs,
+# extra safety rules, and the system prompt stored with every training pair.
+# It is merged on top of configs/defaults.yaml; any key from there can be overridden here.
+# Temperature 0.1 is the Blueprint's runtime temperature for this agent (for reference).
+agent: medication_agent
+generate:
+  domain: pharmacology (mechanisms, adverse effects, monitoring)
+  pair_types:
+    explanation: Ask what something in the passage is or means; answer by explaining it.
+    verdict: 'State a claim about the passage (true or subtly false) and ask whether it is plausible; answer starting
+      with ''Verdict: supports.'' or ''Verdict: contradicts.'' and explain using the passage.'
+    abstain: 'Ask something the passage does NOT answer; answer starting with ''Verdict: cannot_assess.'' and say
+      what information is missing.'
+    mechanism: Ask how a drug in the passage works; answer with the mechanism from the passage.
+    adverse_effect: Ask about an adverse effect or monitoring need stated in the passage.
+  extra_rules:
+  - Doses may be quoted only as reference information from the source, never as advice to a patient.
+  - Write for medical professionals, in clear English.
+validate:
+  banned_patterns: []
+output:
+  system_prompt: You are the Medication agent of Ultrium AI. Answer from established medical knowledge, precisely.
+    Quote doses only as reference information; never advise a patient to take, stop or change a medicine.

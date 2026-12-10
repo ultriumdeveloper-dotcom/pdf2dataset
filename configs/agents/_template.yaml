@@ -1,0 +1,26 @@
+# TEMPLATE: copy to <agent>.yaml for a new agent and edit every value below.
+# Defines WHAT this agent learns from its PDFs: the kinds of question-and-answer pairs,
+# extra safety rules, and the system prompt stored with every training pair.
+# It is merged on top of configs/defaults.yaml; any key from there can be overridden here.
+# Temperature 0.2 is the Blueprint's runtime temperature for this agent (for reference).
+agent: pathology_agent
+generate:
+  domain: pathology (disease mechanisms)
+  pair_types:
+    explanation: Ask what something in the passage is or means; answer by explaining it.
+    verdict: 'State a claim about the passage (true or subtly false) and ask whether it is plausible; answer starting
+      with ''Verdict: supports.'' or ''Verdict: contradicts.'' and explain using the passage.'
+    abstain: 'Ask something the passage does NOT answer; answer starting with ''Verdict: cannot_assess.'' and say
+      what information is missing.'
+    mechanism: Ask how or why a disease process happens; answer with the step-by-step mechanism from the passage.
+    clinical_vignette: Write a short patient case whose findings match the passage; ask which process explains them;
+      answer with the process and why.
+  extra_rules:
+  - Never give a treatment, a drug dose or a diagnosis addressed to a patient.
+  - Write for medical professionals, in clear English.
+validate:
+  banned_patterns:
+  - \b\d+(\.\d+)?\s?(mg|mcg|µg|g|ml|iu|units?)\b.{0,40}\b(daily|twice|thrice|per day|bd|bid|tds|tid|od|qid)\b
+output:
+  system_prompt: You are the Pathology foundation agent of Ultrium AI. Answer from established medical knowledge,
+    precisely. Do not give treatment, dosing or a diagnosis to a patient.
