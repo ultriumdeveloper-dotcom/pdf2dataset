@@ -60,8 +60,12 @@ def main() -> None:
     ap.add_argument("--system", default="Answer the medical multiple-choice question with the letter of the best option.")
     ap.add_argument("--out", required=True, help="JSON file for the result")
     ap.add_argument("--name", default="MedMCQA dev", help="benchmark name for the result file")
+    ap.add_argument("--words", action="store_true",
+                    help="score the option words themselves (e.g. yes/no/maybe) instead of letters A-D")
     a = ap.parse_args()
 
+    if a.words and a.system.endswith("with the letter of the best option."):
+        a.system = "Read the abstract and answer the research question with yes, no or maybe."
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -79,18 +83,34 @@ def main() -> None:
     model.eval()
     ids = {L: tok.encode(" " + L, add_special_tokens=False)[-1] for L in "ABCDE"}
 
-    right = 0
+    right, saved = 0, []
     with torch.no_grad():
         for i, it in enumerate(items, 1):
             letters = "ABCDE"[: len(it["options"])]
-            opts = "\n".join(f"{L}. {o}" for L, o in zip(letters, it["options"]))
-            prompt = f"[INST] {a.system}\n\n{it['question']}\n{opts} [/INST] Answer:"
+            if a.words:      # answer with the word itself: compare the first token of " yes", " no", " maybe"
+                prompt = (f"[INST] {a.system}\n\n{it['question']}\nAnswer with one word: "
+                          f"{', '.join(it['options'])}. [/INST] Answer:")
+                wid = [tok.encode(" " + o, add_special_tokens=False)[-1] for o in it["options"]]   # last piece: the word itself, not a shared leading space
+            else:
+                opts = "\n".join(f"{L}. {o}" for L, o in zip(letters, it["options"]))
+                prompt = f"[INST] {a.system}\n\n{it['question']}\n{opts} [/INST] Answer:"
+                wid = [ids[L] for L in letters]
             logits = model(**tok(prompt, return_tensors="pt").to("cuda")).logits[0, -1]
-            right += max(letters, key=lambda L: logits[ids[L]].item()) == it["gold"]
+            scores = torch.log_softmax(logits[wid].float(), -1).tolist()
+            pick = max(range(len(letters)), key=lambda k: scores[k])
+            right += letters[pick] == it["gold"]
+            saved.append((scores, letters.index(it["gold"])))
             if i % 200 == 0:
                 print(f"{i}/{len(items)}  accuracy so far {right / i:.3f}", flush=True)
 
-    result = {"benchmark": a.name, "subject": a.subject or "all", "questions": len(items),
+    # Calibrated accuracy: remove the model's overall lean toward one option (e.g. always "yes")
+    # by subtracting each option's mean score over all questions. Uses no answer labels.
+    cal = None
+    if len({len(sc) for sc, _ in saved}) == 1:
+        k = len(saved[0][0])
+        mean = [sum(sc[j] for sc, _ in saved) / len(saved) for j in range(k)]
+        cal = round(sum(max(range(k), key=lambda j: sc[j] - mean[j]) == g for sc, g in saved) / len(saved), 4)
+    result = {"benchmark": a.name, "calibrated_accuracy": cal, "subject": a.subject or "all", "questions": len(items),
               "correct": right, "accuracy": round(right / len(items), 4), "chance": round(sum(1 / len(it["options"]) for it in items) / len(items), 3),
               "model": model_dir, "adapter": a.adapter,
               "benchmark_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),

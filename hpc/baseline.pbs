@@ -15,4 +15,4 @@ module load conda-2025/pytorch-gpu-2.9.1/py3.14
 source "$HOME/flash/biomistral-env/bin/activate"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 python "$HOME/flash/pdf2dataset/tools/baseline_mcq.py" --model "$BASE" --medmcqa "$MEDMCQA" \
-       ${SUBJECT:+--subject "$SUBJECT"} --name "$NAME" --out "$OUT" ${ADAPTER:+--adapter "$ADAPTER"}
+       ${SUBJECT:+--subject "$SUBJECT"} --name "$NAME" --out "$OUT" ${ADAPTER:+--adapter "$ADAPTER"} ${WORDS:+--words} ${SYSTEM:+--system "$SYSTEM"}
