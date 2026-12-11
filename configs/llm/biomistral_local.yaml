@@ -1,0 +1,12 @@
+# BioMistral-7B (Apache 2.0) loaded straight from disk on a GPU node: no server and no
+# internet needed. A fast fallback when Qwen3-32B is not downloaded yet. Smaller than
+# Qwen, so expect more pairs to be rejected by the validate stage.
+llm:
+  provider: hf_local
+  model: ~/flash/models/BioMistral-7B
+  temperature: 0.3
+  max_tokens: 900
+  batch_size: 48
+  reply_prefix: '[{"type": "'      # starts the reply as a JSON array so the model keeps the format
+generate:
+  concurrency: 48                  # = batch_size, so every GPU batch is full

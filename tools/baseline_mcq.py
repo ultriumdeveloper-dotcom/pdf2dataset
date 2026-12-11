@@ -67,7 +67,8 @@ def main() -> None:
         raise SystemExit("no questions found (check --subject spelling)")
     model_dir = str(Path(a.model).expanduser())
     tok = AutoTokenizer.from_pretrained(model_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16, device_map="cuda")
+    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16, device_map="cuda",
+                                                 use_kernels=False)   # offline nodes: no hub kernels
     if a.adapter:
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, str(Path(a.adapter).expanduser()))

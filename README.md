@@ -177,6 +177,27 @@ Pragya only reaches the internet through `proxy.sh`. Run it first, then set:
 
 ---
 
+## 4e. On Pragya, for any agent (reusable job scripts in `hpc/`)
+
+Everything below is the same for every agent: change `AGENT` (and `TIER`). Models are
+downloaded once to `~/flash/models/` and reused by all agents.
+
+| Step | Command | GPU |
+|---|---|---|
+| Download a model once (login node, proxy on) | `bash hpc/hf_download.sh Qwen/Qwen3-32B ~/flash/models/Qwen3-32B` | none |
+| Collect open articles (login node, proxy on) | `python -m pdf2dataset collect --agent <agent> --query '...' --max 1000 --out-dir ~/flash/open_corpus/<agent>` | none |
+| Extract and chunk (login node) | `python -m pdf2dataset batch --agent <agent> --stages extract,chunk` | none |
+| Baseline score before training | `qsub -v SUBJECT=<MedMCQA subject>,OUT=... hpc/baseline.pbs` | 1 |
+| Generate pairs, N shards in parallel | `for i in 0 1 2 3; do qsub -v AGENT=<agent>,SHARD=$i,NSHARD=4 hpc/generate.pbs; done` | 1 each |
+| Finish: validate, split, lock test, combine (login node) | `python -m pdf2dataset batch --agent <agent> --keep-going` | none |
+| Train | `qsub -v AGENT=<agent>,TIER=P1,RUN=v1 hpc/train.pbs` | 4 |
+| Score the adapter | `qsub -v SUBJECT=...,ADAPTER=~/flash/adapters/<agent>_v1/final,OUT=... hpc/baseline.pbs` | 1 |
+
+**Sharing Pragya fairly:** only the `standard` queue (`high` costs 2.5x and takes priority from
+others), at most 4 GPUs at a time, a walltime on every job, model servers stopped when a job
+ends, downloads under `nice` with a few streams, at most 2 checkpoints kept per run.
+Training writes `loss_log.jsonl` as it goes, which feeds the training hub dashboard.
+
 ## 5. Using another LLM
 
 Copy one of the files in `configs/llm/` and change `base_url` and `model`. Anything with an OpenAI-style `/v1/chat/completions` endpoint works: SGLang, vLLM, Ollama, llama.cpp, or a hosted API.
@@ -210,5 +231,7 @@ pdf2dataset/
   validate.py   stage 4
   split.py      stage 5 + manifest
 tools/
-  baseline_mcq.py   base-model score on MedMCQA before training
+  baseline_mcq.py   base-model (or adapter) score on MedMCQA
+  train_lora.py     LoRA training for any agent, 1 or many GPUs (torchrun)
+hpc/              Pragya job scripts: hf_download.sh, generate.pbs, train.pbs, baseline.pbs
 ```

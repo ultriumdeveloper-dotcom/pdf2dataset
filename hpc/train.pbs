@@ -1,0 +1,21 @@
+#!/bin/bash
+# Train ANY agent's LoRA adapter on its combined dataset, on NGPU GPUs of one node.
+#   qsub -v AGENT=pathology,TIER=P1,RUN=v2 -l select=1:ncpus=16:ngpus=4:mem=200gb hpc/train.pbs
+# Fair use: standard queue, at most 4 GPUs, walltime limit, checkpoints kept to 2.
+#PBS -N train
+#PBS -q standard
+#PBS -P ultrium.spons
+#PBS -l select=1:ncpus=16:ngpus=4:mem=200gb
+#PBS -l walltime=04:00:00
+#PBS -j oe
+set -euo pipefail
+: "${AGENT:?set AGENT}"; : "${TIER:=P1}"; : "${RUN:=v1}"; : "${EPOCHS:=2}"
+: "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
+module load conda-2025/pytorch-gpu-2.9.1/py3.14
+source "$HOME/flash/biomistral-env/bin/activate"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
+NGPU=$(nvidia-smi -L | wc -l); nvidia-smi -L
+torchrun --nproc_per_node "$NGPU" "$P2D/tools/train_lora.py" \
+  --train "$OUT_ROOT/$AGENT/combined/train.jsonl" \
+  --eval "$OUT_ROOT/_locked_test/$AGENT/combined/test.jsonl" \
+  --out "$HOME/flash/adapters/${AGENT}_${RUN}" --tier "$TIER" --epochs "$EPOCHS"

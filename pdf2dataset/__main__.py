@@ -16,6 +16,10 @@ Collect openly licensed (CC BY / CC0) articles for an agent, with their register
     python -m pdf2dataset collect --agent pathology --query 'TITLE:"pathogenesis"' --max 400 \\
         --out-dir ~/flash/open_corpus/pathology
 
+Several GPU jobs at once (each takes every N-th source), then one cheap finishing run:
+    python -m pdf2dataset batch --agent pathology --stages generate --shard 0/4   # ... 1/4, 2/4, 3/4
+    python -m pdf2dataset batch --agent pathology --keep-going                   # replies are cached
+
 Dry run without any model (checks every stage in seconds):
     python -m pdf2dataset run --source robbins_review_4e --llm mock --max-passages 20
 
@@ -69,14 +73,22 @@ def run_source(source: str, args, stages: list[str]) -> Path:
             # The file must be the exact one recorded in the approved data list.
             if sha256_file(pdf) != str(cfg["source"]["sha256"]).lower():
                 raise SystemExit(f"{pdf.name}: SHA-256 does not match source.sha256 in the approved data list")
+            if f["pages"].exists() and summaries.get("extract", {}).get("pdf_sha256") == cfg["source"]["sha256"]:
+                log.info("extract: already done for this exact file, skipped")
+                continue
             summaries["extract"] = extract(str(pdf), f["pages"], cfg)
         elif stage == "chunk":
+            if f["passages"].exists() and f["passages"].stat().st_mtime >= f["pages"].stat().st_mtime:
+                log.info("chunk: passages are newer than pages, skipped")
+                continue
             summaries["chunk"] = chunk(f["pages"], f["passages"], cfg)
         elif stage == "generate":
             summaries["generate"] = generate(f["passages"], f["raw"], cfg)
         elif stage == "validate":
             summaries["validate"] = validate(f["raw"], f["passages"], f["pairs"], f["rejected"], cfg)
         elif stage == "split":
+            if f["test"].exists():
+                f["test"].chmod(0o644)                   # unlock only to rewrite it
             summaries["split"] = split(f["pairs"], f["train"], f["test"], f["manifest"], cfg, summaries)
             f["test"].chmod(0o444)                       # read-only
         f["summary"].write_text(json.dumps(summaries, indent=2))
@@ -125,6 +137,9 @@ def main() -> None:
     ap.add_argument("--extra-config", nargs="*", default=[], help="more YAML files merged last")
     ap.add_argument("--max-passages", type=int, help="trial: only the first N passages per PDF")
     ap.add_argument("--keep-going", action="store_true", help="batch: continue if one PDF fails")
+    ap.add_argument("--stages", help="batch: only these stages, comma-separated (default: all five)")
+    ap.add_argument("--shard", help="batch: 'i/N' = only every N-th source starting at i (0-based), "
+                                    "so N GPU jobs can generate in parallel; run once more without it to finish")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
     setup_logging(a.verbose)
@@ -149,19 +164,25 @@ def main() -> None:
         sources = [p for p in sources if _read_yaml(p).get("agent") == a.agent]
     if not sources:
         raise SystemExit("no source profiles matched")
+    if a.shard:
+        i, n = (int(x) for x in a.shard.split("/"))
+        sources = [p for k, p in enumerate(sources) if k % n == i]
+        log.info("shard %d/%d: %d sources", i, n, len(sources))
+    stages = a.stages.split(",") if a.stages else STAGES
     agent_filter, a.agent = a.agent, None          # each source uses its own agent
     failed, agents = [], set()
     for p in sources:
         try:
-            out = run_source(str(p), a, STAGES)
+            out = run_source(str(p), a, stages)
             agents.add(out.parent)
         except (Exception, SystemExit) as e:
             if not a.keep_going:
                 raise
             log.error("FAILED %s: %s", p.stem, e)
             failed.append(p.stem)
-    for d in sorted(agents):
-        combine(d)
+    if "split" in stages and not a.shard:
+        for d in sorted(agents):
+            combine(d)
     log.info("batch done: %d sources, %d failed %s", len(sources), len(failed), failed or "")
 
 

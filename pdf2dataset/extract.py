@@ -22,8 +22,10 @@ import re
 import sys
 from pathlib import Path
 
-import requests
-from pypdf import PdfReader
+try:                      # only needed to reach a model/OCR server over HTTP
+    import requests
+except ImportError:
+    requests = None
 
 from .common import log, sha256_file, write_jsonl
 
@@ -111,6 +113,7 @@ def extract(pdf_path: str, out_path: str, cfg: dict) -> dict:
         log.info("extract done: %s", summary)
         return summary
 
+    from pypdf import PdfReader          # imported here so later stages run without pypdf
     reader = PdfReader(str(pdf))
     n = len(reader.pages)
     lo, hi = (first or 1) - 1, min(last or n, n)

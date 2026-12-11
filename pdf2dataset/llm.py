@@ -8,6 +8,10 @@ So this client needs only three settings to talk to any model:
     model      the name the server expects, e.g. xai-org/grok-1
     api_key    usually blank for a local server; read from an env var otherwise
 
+Provider ``hf_local`` needs no server either: it loads a Hugging Face model from a local
+folder (``model``) on this machine's GPU and batches the parallel requests together.
+Useful on a GPU node with no internet, e.g. BioMistral already on Pragya.
+
 Provider ``mock`` needs no server at all. It returns well-formed pairs built from the
 passage itself, so the whole pipeline can be tested offline before any GPU is booked.
 """
@@ -19,7 +23,10 @@ import re
 import time
 from dataclasses import dataclass, field
 
-import requests
+try:                      # only needed to reach a model/OCR server over HTTP
+    import requests
+except ImportError:
+    requests = None
 
 from .common import log
 
@@ -35,6 +42,8 @@ class LLMConfig:
     timeout_s: int = 600
     max_retries: int = 4
     extra_body: dict = field(default_factory=dict)   # passed through to the server
+    batch_size: int = 32                             # hf_local only: prompts per GPU batch
+    reply_prefix: str = ""                           # hf_local only: text the reply is started with
 
     @classmethod
     def from_dict(cls, d: dict) -> "LLMConfig":
@@ -49,13 +58,15 @@ class LLMError(RuntimeError):
 class LLMClient:
     def __init__(self, cfg: LLMConfig):
         self.cfg = cfg
-        self.session = requests.Session()
+        self.session = requests.Session() if requests and cfg.provider == "openai_compatible" else None
 
     def chat(self, system: str, user: str) -> str:
         """Send one system + user message; return the reply text.
         Retries with exponential backoff on network errors and 429/5xx replies."""
         if self.cfg.provider == "mock":
             return _mock_reply(user)
+        if self.cfg.provider == "hf_local":
+            return _HFBatcher.get(self.cfg).chat(system, user)
         url = self.cfg.base_url.rstrip("/") + "/chat/completions"
         headers = {"Content-Type": "application/json"}
         if self.cfg.api_key:
@@ -115,3 +126,75 @@ def _mock_reply(user: str) -> str:
 def _reword(sentence: str, every: int = 6) -> str:
     w = sentence.split()
     return " ".join(x + (" indeed" if (i + 1) % every == 0 else "") for i, x in enumerate(w))
+
+
+# --- local Hugging Face model, batched -------------------------------------------
+class _HFBatcher:
+    """Loads one local model and serves chat() calls from many threads by running them
+    through the GPU in batches (much faster than one prompt at a time)."""
+    _inst = None
+    _lock = __import__("threading").Lock()
+
+    @classmethod
+    def get(cls, cfg: "LLMConfig") -> "_HFBatcher":
+        with cls._lock:
+            if cls._inst is None:
+                cls._inst = cls(cfg)
+            return cls._inst
+
+    def __init__(self, cfg: "LLMConfig"):
+        import queue, threading, os
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        self.cfg, self.torch = cfg, torch
+        path = os.path.expanduser(cfg.model)
+        self.tok = AutoTokenizer.from_pretrained(path)
+        self.tok.padding_side = "left"
+        if self.tok.pad_token is None:
+            self.tok.pad_token = self.tok.eos_token
+        kw = {"use_kernels": False}                   # transformers 5.x: no hub kernels offline
+        try:
+            self.model = AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16, device_map="cuda", **kw)
+        except TypeError:
+            self.model = AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16, device_map="cuda")
+        self.model.eval()
+        log.info("hf_local: loaded %s", path)
+        self.q = queue.Queue()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _format(self, system: str, user: str) -> str:
+        msgs = [{"role": "user", "content": f"{system}\n\n{user}"}]   # Mistral templates have no system role
+        try:
+            text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        except Exception:
+            text = f"[INST] {system}\n\n{user} [/INST]"
+        return text + self.cfg.reply_prefix
+
+    def chat(self, system: str, user: str) -> str:
+        from concurrent.futures import Future
+        fut = Future()
+        self.q.put((self._format(system, user), fut))
+        return self.cfg.reply_prefix + fut.result()
+
+    def _loop(self):
+        import queue as _q
+        while True:
+            batch = [self.q.get()]
+            try:
+                while len(batch) < self.cfg.batch_size:
+                    batch.append(self.q.get(timeout=1.0))
+            except _q.Empty:
+                pass
+            prompts, futs = zip(*batch)
+            try:
+                enc = self.tok(list(prompts), return_tensors="pt", padding=True, add_special_tokens=False).to("cuda")
+                with self.torch.no_grad():
+                    out = self.model.generate(**enc, max_new_tokens=self.cfg.max_tokens, do_sample=True,
+                                              temperature=max(self.cfg.temperature, 0.01), top_p=0.9,
+                                              pad_token_id=self.tok.pad_token_id)
+                texts = self.tok.batch_decode(out[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+                for f, t in zip(futs, texts):
+                    f.set_result(t)
+            except Exception as e:
+                for f in futs:
+                    f.set_exception(e)
