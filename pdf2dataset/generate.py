@@ -52,8 +52,10 @@ def generate(passages_path: str, out_path: str, cfg: dict) -> dict:
 
     def work(p: dict):
         key = f"{p['passage_id']}:{prompt_hash}"
-        if key in cache:
-            return cache[key]
+        if key in cache and cache[key]["ok"]:
+            return cache[key]                         # failed replies are tried again on a re-run
+        if g.get("cache_only"):                       # build pairs from what is written so far; no model calls
+            return None
         user = (user_tpl.replace("{passage}", p["text"])
                 .replace("{section}", p.get("section", ""))
                 .replace("{pair_types}", type_block)

@@ -18,11 +18,12 @@ set -euo pipefail
 : "${MODEL:=$HOME/flash/models/Qwen3-32B}"; : "${SERVED:=Qwen/Qwen3-32B}"
 : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
 : "${VLLM_ENV:=$HOME/flash/vllm-env}"; : "${PORT:=$((30000 + SHARD))}"
+: "${MAX_PASSAGES:=0}"   # >0 caps passages per source (sources can override; 0 = no cap)
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 nvidia-smi -L
 source "$VLLM_ENV/bin/activate"
 vllm serve "$MODEL" --served-model-name "$SERVED" --port "$PORT" --max-model-len 8192 \
-     --gpu-memory-utilization 0.92 --disable-log-requests > "gen_${AGENT}_${SHARD}.vllm.log" 2>&1 &
+     --gpu-memory-utilization 0.92 > "gen_${AGENT}_${SHARD}.vllm.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
 until curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
@@ -31,7 +32,10 @@ until curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
 done
 echo "=== $(date +%T) server ready"
 cd "$P2D"
+# Settings go in a real file: a <(...) pipe can be read only once, so later sources lost them.
+EXTRA="$HOME/flash/joblogs/gen_${AGENT}_${SHARD}.extra.yaml"
+printf 'llm:\n  base_url: http://127.0.0.1:%s/v1\ngenerate:\n  concurrency: 48\n  max_passages: %s\n' "$PORT" "$MAX_PASSAGES" > "$EXTRA"
 python -m pdf2dataset batch --agent "$AGENT" --stages generate --shard "$SHARD/$NSHARD" \
        --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going \
-       --extra-config <(printf 'llm:\n  base_url: http://127.0.0.1:%s/v1\ngenerate:\n  concurrency: 48\n' "$PORT")
+       --extra-config "$EXTRA"
 echo "=== $(date +%T) SHARD_DONE"

@@ -31,3 +31,6 @@ chunk:
   strip_patterns:                  # this book's page cross-references, e.g. "PBD9 28-29"
     - "\\b(PBD|BP|AP)\\d+\\s+[\\d–-]+(\\s*,\\s*[\\d–-]+)*"
   ignore_headings: [ANSWERS, CHAPTER]
+
+generate:
+  max_passages: 0                  # 0 = use every passage of this book, even when a run caps articles

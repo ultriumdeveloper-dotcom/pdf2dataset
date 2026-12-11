@@ -10,12 +10,13 @@
 #PBS -j oe
 set -euo pipefail
 : "${AGENT:?set AGENT}"; : "${TIER:=P1}"; : "${RUN:=v1}"; : "${EPOCHS:=2}"
-: "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
+: "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"; : "${LR:=2e-4}"
+: "${TRAIN:=$OUT_ROOT/$AGENT/combined/train.jsonl}"   # override to train on a mixed file
 module load conda-2025/pytorch-gpu-2.9.1/py3.14
 source "$HOME/flash/biomistral-env/bin/activate"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 NGPU=$(nvidia-smi -L | wc -l); nvidia-smi -L
-torchrun --nproc_per_node "$NGPU" "$P2D/tools/train_lora.py" \
-  --train "$OUT_ROOT/$AGENT/combined/train.jsonl" \
+python -m torch.distributed.run --nproc_per_node "$NGPU" "$P2D/tools/train_lora.py" \
+  --train "$TRAIN" \
   --eval "$OUT_ROOT/_locked_test/$AGENT/combined/test.jsonl" \
-  --out "$HOME/flash/adapters/${AGENT}_${RUN}" --tier "$TIER" --epochs "$EPOCHS"
+  --out "$HOME/flash/adapters/${AGENT}_${RUN}" --tier "$TIER" --epochs "$EPOCHS" --lr "$LR"
