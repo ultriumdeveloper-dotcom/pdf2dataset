@@ -2,10 +2,11 @@
 # It says which agent the PDF trains, where the PDF is, its rights, and any
 # book-specific clean-up. It is merged last, so it can override anything.
 #
-# This book is a commercial Elsevier title. Under Build Blueprint 10.1 and the IIT Delhi
-# Data List it may be used ONLY once a written permission letter is on file that names
-# this edition and covers all five items in permission_covers. Until then the pipeline
-# refuses to run on it (see "licence rules" in README.md).
+# This book is a commercial Elsevier title. No permission letter is on file. The project
+# owner decided to use it anyway (rights: override) and accepts the risk; the decision is
+# recorded below and copied into every pair and the manifest. Pairs from this source are
+# kept in their own folder so they can be removed in one step, are rewritten in new words
+# (no-copy check), are made only with a local model on Pragya, and are never published.
 
 doc_id: robbins_review_4e          # short unique name; used for output folders and pair ids
 agent: pathology                   # which configs/agents/<name>.yaml to use
@@ -15,12 +16,13 @@ source:
   title: "Robbins and Cotran Review of Pathology"
   publisher: "Elsevier"
   edition: "4th"
-  rights: permission               # open | permission
-  licence: "Elsevier, by written permission (licence_register.csv: robbins_review_4e)"
-  permission_ref: ""               # REQUIRED: letter reference, e.g. "ELS-2026-0412, 2026-12-20"
-  permission_covers: []            # REQUIRED, all of: text_mining, derivative_works, ai_training,
-                                   #   commercial_use, contractor (FITT / IIT Delhi on Ultrium's behalf)
-  sha256: ""                       # REQUIRED: the file's checksum as entered in the approved data list
+  rights: override                 # open | permission | override
+  licence: "Elsevier, all rights reserved; no permission letter (owner override)"
+  approved_by: "Ultrium owner"
+  approved_date: "2026-12-11"
+  approval_note: "Owner's decision: use without a letter for an open-source, non-profit project; owner accepts the risk"
+  permission_ref: ""               # fill in if a letter is obtained later, then set rights: permission
+  sha256: "9b2a3619774ee89d1c3d073b940e48f2529fa31536c99edd1e8bbd48cc496abe"   # 79,232,809 bytes
 
 extract:
   first_page: 14                   # skip cover, copyright and contents pages

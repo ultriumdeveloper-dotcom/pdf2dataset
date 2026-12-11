@@ -45,7 +45,8 @@ def split(pairs_path: str, train_path: str, test_path: str, manifest_path: str,
                 rec = {"system": system, "instruction": p["question"], "response": p["answer"],
                        "type": p["type"], "pair_id": p["pair_id"], "passage_id": pid,
                        "doc_id": p["doc_id"], "source_pdf": p["source_pdf"], "pages": p["pages"],
-                       "section": sec, "licence": licence, "generator": p["generator"]}
+                       "section": sec, "licence": licence, "rights": cfg.get("source", {}).get("rights", ""),
+                       "generator": p["generator"]}
                 (test if i < k else train).append(rec)
 
     write_jsonl(train_path, train)

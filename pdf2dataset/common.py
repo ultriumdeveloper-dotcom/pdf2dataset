@@ -193,9 +193,15 @@ def licence_problems(cfg: dict) -> list[str]:
             out.append(f"the permission letter does not cover: {', '.join(sorted(missing))}")
         if not str(s.get("edition") or "").strip():
             out.append("source.edition is blank: the letter must name the edition")
+    elif rights == "override":
+        # The project owner has decided, in writing, to use this source without a letter
+        # and accepts the risk. Recorded in every pair and in the manifest.
+        for k in ("approved_by", "approved_date", "approval_note"):
+            if not str(s.get(k) or "").strip():
+                out.append(f"source.{k} is blank: an override must say who approved it, when and why")
     else:
-        out.append("source.rights must be 'open' or 'permission' (Blueprint 10.1)")
-    if rights == "permission" and (cfg.get("llm") or {}).get("hosted"):
+        out.append("source.rights must be 'open', 'permission' or 'override' (Blueprint 10.1)")
+    if rights in ("permission", "override") and (cfg.get("llm") or {}).get("hosted"):
         out.append("a hosted LLM may not see licensed book text (IIT Delhi Data List): use a local model")
     if not str(s.get("sha256") or "").strip():
         out.append("source.sha256 is blank: record the file's checksum in the approved data list first")
