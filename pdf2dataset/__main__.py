@@ -129,6 +129,7 @@ def main() -> None:
     ap.add_argument("--query", help="collect: Europe PMC search query")
     ap.add_argument("--max", type=int, default=200, help="collect: most articles to fetch (default 200)")
     ap.add_argument("--out-dir", help="collect: folder for the article texts and approved_data_list.csv")
+    ap.add_argument("--backend", default="europepmc", choices=["europepmc", "ncbi"], help="collect: search service")
     ap.add_argument("--source", help="source profile name in configs/sources/ (or a path)")
     ap.add_argument("--llm", default="qwen3_32b_local",
                     help="LLM profile in configs/llm/ (default qwen3_32b_local, as the IIT Data List names)")
@@ -148,7 +149,7 @@ def main() -> None:
         if not (a.query and a.agent and a.out_dir):
             ap.error("collect needs --query, --agent and --out-dir")
         from .collect import collect
-        collect(a.query, a.agent, a.out_dir, a.max)
+        collect(a.query, a.agent, a.out_dir, a.max, backend=a.backend)
         return
 
     if a.command != "batch":
@@ -165,9 +166,21 @@ def main() -> None:
     if not sources:
         raise SystemExit("no source profiles matched")
     if a.shard:
+        # Balance shards by passage count (biggest sources first, each to the lightest shard),
+        # so one large book does not make one GPU job finish long after the others.
         i, n = (int(x) for x in a.shard.split("/"))
-        sources = [p for k, p in enumerate(sources) if k % n == i]
-        log.info("shard %d/%d: %d sources", i, n, len(sources))
+        def size(p):
+            src = _read_yaml(p)
+            f = Path(a.out_root) / (a.agent or src.get("agent", "")) / src.get("doc_id", p.stem) / FILES["passages"]
+            return sum(1 for _ in open(f, encoding="utf-8")) if f.exists() else 1
+        load, mine = [0] * n, []
+        for p in sorted(sources, key=lambda p: (-size(p), p.name)):
+            k = load.index(min(load))
+            load[k] += size(p)
+            if k == i:
+                mine.append(p)
+        sources = mine
+        log.info("shard %d/%d: %d sources, %d passages (all shards: %s)", i, n, len(sources), load[i], load)
     stages = a.stages.split(",") if a.stages else STAGES
     agent_filter, a.agent = a.agent, None          # each source uses its own agent
     failed, agents = [], set()
