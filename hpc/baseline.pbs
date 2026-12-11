@@ -9,10 +9,10 @@
 #PBS -l walltime=01:00:00
 #PBS -j oe
 set -euo pipefail
-: "${SUBJECT:?set SUBJECT}"; : "${OUT:?set OUT}"
+: "${SUBJECT:=}"; : "${NAME:=MedMCQA dev}"; : "${OUT:?set OUT}"
 : "${MEDMCQA:=$HOME/flash/benchmarks/medmcqa/dev.json}"; : "${BASE:=$HOME/flash/models/BioMistral-7B}"
 module load conda-2025/pytorch-gpu-2.9.1/py3.14
 source "$HOME/flash/biomistral-env/bin/activate"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 python "$HOME/flash/pdf2dataset/tools/baseline_mcq.py" --model "$BASE" --medmcqa "$MEDMCQA" \
-       --subject "$SUBJECT" --out "$OUT" ${ADAPTER:+--adapter "$ADAPTER"}
+       ${SUBJECT:+--subject "$SUBJECT"} --name "$NAME" --out "$OUT" ${ADAPTER:+--adapter "$ADAPTER"}

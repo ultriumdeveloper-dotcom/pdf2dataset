@@ -41,6 +41,9 @@ def load_medmcqa(path: Path, subject: str | None) -> list[dict]:
     for r in rows:
         if subject and str(r.get("subject_name", "")).lower() != subject.lower():
             continue
+        if "options" in r:                           # generic layout: options list + gold letter (MedQA, PubMedQA)
+            out.append({"question": r["question"], "options": r["options"], "gold": r["gold"]})
+            continue
         if r.get("cop") is None:
             continue
         out.append({"question": r["question"], "options": [r["opa"], r["opb"], r["opc"], r["opd"]],
@@ -56,6 +59,7 @@ def main() -> None:
     ap.add_argument("--subject", help="only this subject_name, e.g. Pathology")
     ap.add_argument("--system", default="Answer the medical multiple-choice question with the letter of the best option.")
     ap.add_argument("--out", required=True, help="JSON file for the result")
+    ap.add_argument("--name", default="MedMCQA dev", help="benchmark name for the result file")
     a = ap.parse_args()
 
     import torch
@@ -73,20 +77,21 @@ def main() -> None:
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, str(Path(a.adapter).expanduser()))
     model.eval()
-    ids = {L: tok.encode(" " + L, add_special_tokens=False)[-1] for L in "ABCD"}
+    ids = {L: tok.encode(" " + L, add_special_tokens=False)[-1] for L in "ABCDE"}
 
     right = 0
     with torch.no_grad():
         for i, it in enumerate(items, 1):
-            opts = "\n".join(f"{L}. {o}" for L, o in zip("ABCD", it["options"]))
+            letters = "ABCDE"[: len(it["options"])]
+            opts = "\n".join(f"{L}. {o}" for L, o in zip(letters, it["options"]))
             prompt = f"[INST] {a.system}\n\n{it['question']}\n{opts} [/INST] Answer:"
             logits = model(**tok(prompt, return_tensors="pt").to("cuda")).logits[0, -1]
-            right += max("ABCD", key=lambda L: logits[ids[L]].item()) == it["gold"]
+            right += max(letters, key=lambda L: logits[ids[L]].item()) == it["gold"]
             if i % 200 == 0:
                 print(f"{i}/{len(items)}  accuracy so far {right / i:.3f}", flush=True)
 
-    result = {"benchmark": "MedMCQA dev", "subject": a.subject or "all", "questions": len(items),
-              "correct": right, "accuracy": round(right / len(items), 4), "chance": 0.25,
+    result = {"benchmark": a.name, "subject": a.subject or "all", "questions": len(items),
+              "correct": right, "accuracy": round(right / len(items), 4), "chance": round(sum(1 / len(it["options"]) for it in items) / len(items), 3),
               "model": model_dir, "adapter": a.adapter,
               "benchmark_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
               "scored_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
