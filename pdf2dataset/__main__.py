@@ -1,22 +1,28 @@
 """pdf2dataset command line.
 
 One PDF (all five stages):
-    python -m pdf2dataset run --source robbins_review_4e --llm grok1_local
+    python -m pdf2dataset run --source robbins_review_4e --llm qwen3_32b_local
 
 One stage at a time (e.g. after editing the prompt, redo only the later stages):
-    python -m pdf2dataset generate --source robbins_review_4e --llm grok1_local
-    python -m pdf2dataset validate --source robbins_review_4e --llm grok1_local
-    python -m pdf2dataset split    --source robbins_review_4e --llm grok1_local
+    python -m pdf2dataset generate --source robbins_review_4e --llm qwen3_32b_local
+    python -m pdf2dataset validate --source robbins_review_4e --llm qwen3_32b_local
+    python -m pdf2dataset split    --source robbins_review_4e --llm qwen3_32b_local
 
 Every PDF of one agent, or of every agent, then one combined dataset per agent:
-    python -m pdf2dataset batch --llm grok1_local --agent pathology
-    python -m pdf2dataset batch --llm grok1_local                 # all sources
+    python -m pdf2dataset batch --llm qwen3_32b_local --agent pathology
+    python -m pdf2dataset batch --llm qwen3_32b_local                 # all sources
+
+Collect openly licensed (CC BY / CC0) articles for an agent, with their register rows:
+    python -m pdf2dataset collect --agent pathology --query 'TITLE:"pathogenesis"' --max 400 \\
+        --out-dir ~/flash/open_corpus/pathology
 
 Dry run without any model (checks every stage in seconds):
     python -m pdf2dataset run --source robbins_review_4e --llm mock --max-passages 20
 
 Outputs go to  <out-root>/<agent>/<doc_id>/  (default out-root: ./datasets), and
-the batch command also writes  <out-root>/<agent>/combined/{train,test}.jsonl.
+the batch command also writes  <out-root>/<agent>/combined/train.jsonl.
+Test sets are written read-only to  <out-root>/_locked_test/<agent>/...  : give
+training jobs only the <out-root>/<agent>/ folder.
 """
 from __future__ import annotations
 
@@ -48,6 +54,9 @@ def run_source(source: str, args, stages: list[str]) -> Path:
     out = Path(args.out_root) / cfg["agent_profile"] / cfg["doc_id"]
     out.mkdir(parents=True, exist_ok=True)
     f = {k: out / v for k, v in FILES.items()}
+    # Test sets live in a separate folder that training jobs are not given
+    # (IIT Delhi Data List: "test sets sit in a folder training jobs cannot read").
+    f["test"] = locked_dir(args.out_root, cfg["agent_profile"]) / cfg["doc_id"] / FILES["test"]
     # Counts from earlier stages are kept so the final manifest has all of them.
     summaries = json.loads(f["summary"].read_text()) if f["summary"].exists() else {}
     log.info("=== %s  (agent %s, llm %s) -> %s", cfg["doc_id"], cfg["agent_profile"], cfg["llm"]["model"], out)
@@ -57,6 +66,9 @@ def run_source(source: str, args, stages: list[str]) -> Path:
             pdf = Path(str(cfg.get("pdf", ""))).expanduser()
             if not pdf.is_file():
                 raise SystemExit(f"PDF not found: {pdf}  (set 'pdf:' in the source file)")
+            # The file must be the exact one recorded in the approved data list.
+            if sha256_file(pdf) != str(cfg["source"]["sha256"]).lower():
+                raise SystemExit(f"{pdf.name}: SHA-256 does not match source.sha256 in the approved data list")
             summaries["extract"] = extract(str(pdf), f["pages"], cfg)
         elif stage == "chunk":
             summaries["chunk"] = chunk(f["pages"], f["passages"], cfg)
@@ -66,8 +78,14 @@ def run_source(source: str, args, stages: list[str]) -> Path:
             summaries["validate"] = validate(f["raw"], f["passages"], f["pairs"], f["rejected"], cfg)
         elif stage == "split":
             summaries["split"] = split(f["pairs"], f["train"], f["test"], f["manifest"], cfg, summaries)
+            f["test"].chmod(0o444)                       # read-only
         f["summary"].write_text(json.dumps(summaries, indent=2))
     return out
+
+
+def locked_dir(out_root: str, agent: str) -> Path:
+    """<out-root>/_locked_test/<agent>/ : point training jobs only at <out-root>/<agent>/."""
+    return Path(out_root) / "_locked_test" / agent
 
 
 def combine(agent_dir: Path) -> None:
@@ -76,11 +94,17 @@ def combine(agent_dir: Path) -> None:
     srcs = sorted(d for d in agent_dir.iterdir() if d.is_dir() and d.name != "combined" and (d / "train.jsonl").exists())
     if not srcs:
         return
-    out = agent_dir / "combined"
+    locked = locked_dir(str(agent_dir.parent), agent_dir.name)
+    paths = {"train": agent_dir / "combined" / "train.jsonl", "test": locked / "combined" / "test.jsonl"}
     index = {}
-    for part in ("train", "test"):
-        n = write_jsonl(out / f"{part}.jsonl", (r for d in srcs for r in read_jsonl(d / f"{part}.jsonl")))
-        index[part] = {"pairs": n, "sha256": sha256_file(out / f"{part}.jsonl")}
+    for part, dest in paths.items():
+        files = [d / "train.jsonl" if part == "train" else locked / d.name / "test.jsonl" for d in srcs]
+        if dest.exists():
+            dest.chmod(0o644)
+        n = write_jsonl(dest, (r for p in files if p.exists() for r in read_jsonl(p)))
+        index[part] = {"pairs": n, "path": str(dest), "sha256": sha256_file(dest)}
+    paths["test"].chmod(0o444)
+    out = agent_dir / "combined"
     index["sources"] = [d.name for d in srcs]
     (out / "manifest.json").write_text(json.dumps(index, indent=2))
     log.info("combined %s: %s", agent_dir.name, {k: v["pairs"] for k, v in index.items() if k != "sources"})
@@ -89,9 +113,13 @@ def combine(agent_dir: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(prog="pdf2dataset", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=STAGES + ["run", "batch"])
+    ap.add_argument("command", choices=STAGES + ["run", "batch", "collect"])
+    ap.add_argument("--query", help="collect: Europe PMC search query")
+    ap.add_argument("--max", type=int, default=200, help="collect: most articles to fetch (default 200)")
+    ap.add_argument("--out-dir", help="collect: folder for the article texts and approved_data_list.csv")
     ap.add_argument("--source", help="source profile name in configs/sources/ (or a path)")
-    ap.add_argument("--llm", default="grok1_local", help="LLM profile in configs/llm/ (default grok1_local)")
+    ap.add_argument("--llm", default="qwen3_32b_local",
+                    help="LLM profile in configs/llm/ (default qwen3_32b_local, as the IIT Data List names)")
     ap.add_argument("--agent", help="run: override the source's agent. batch: only this agent's sources")
     ap.add_argument("--out-root", default="datasets", help="root output folder (default ./datasets)")
     ap.add_argument("--extra-config", nargs="*", default=[], help="more YAML files merged last")
@@ -100,6 +128,13 @@ def main() -> None:
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
     setup_logging(a.verbose)
+
+    if a.command == "collect":
+        if not (a.query and a.agent and a.out_dir):
+            ap.error("collect needs --query, --agent and --out-dir")
+        from .collect import collect
+        collect(a.query, a.agent, a.out_dir, a.max)
+        return
 
     if a.command != "batch":
         if not a.source:

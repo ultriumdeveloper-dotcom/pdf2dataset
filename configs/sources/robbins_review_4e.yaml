@@ -1,16 +1,26 @@
 # Source profile: ONE PDF. Copy this file for every new book or guideline.
-# It says which agent the PDF trains, where the PDF is, its licence, and any
+# It says which agent the PDF trains, where the PDF is, its rights, and any
 # book-specific clean-up. It is merged last, so it can override anything.
+#
+# This book is a commercial Elsevier title. Under Build Blueprint 10.1 and the IIT Delhi
+# Data List it may be used ONLY once a written permission letter is on file that names
+# this edition and covers all five items in permission_covers. Until then the pipeline
+# refuses to run on it (see "licence rules" in README.md).
 
 doc_id: robbins_review_4e          # short unique name; used for output folders and pair ids
 agent: pathology                   # which configs/agents/<name>.yaml to use
-pdf: ~/flash/books/Robbins_Pathology_Edward_C_Klatt.pdf   # full path to your copy of the PDF
+pdf: ~/flash/books/Robbins_Pathology_Edward_C_Klatt.pdf   # publisher-supplied or purchased copy only
 
 source:
-  title: "Robbins and Cotran Review of Pathology, 4th ed."
+  title: "Robbins and Cotran Review of Pathology"
   publisher: "Elsevier"
-  # REQUIRED. The run stops if this is blank. Must match licence_register.csv.
-  licence: "permission_for_ai_training (licence_register.csv: robbins_review_4e)"
+  edition: "4th"
+  rights: permission               # open | permission
+  licence: "Elsevier, by written permission (licence_register.csv: robbins_review_4e)"
+  permission_ref: ""               # REQUIRED: letter reference, e.g. "ELS-2026-0412, 2026-12-20"
+  permission_covers: []            # REQUIRED, all of: text_mining, derivative_works, ai_training,
+                                   #   commercial_use, contractor (FITT / IIT Delhi on Ultrium's behalf)
+  sha256: ""                       # REQUIRED: the file's checksum as entered in the approved data list
 
 extract:
   first_page: 14                   # skip cover, copyright and contents pages

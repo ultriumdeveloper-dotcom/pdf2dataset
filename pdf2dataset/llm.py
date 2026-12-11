@@ -99,7 +99,8 @@ def extract_json(text: str):
 
 # --- offline mock ---------------------------------------------------------------
 def _mock_reply(user: str) -> str:
-    """Return pairs whose answers quote the passage, so they pass validation."""
+    """Return pairs built from passage sentences, lightly reworded (a filler word every
+    few words) so they pass the grounding checks and the no-copying check."""
     m = re.search(r"<passage>\s*(.*?)\s*</passage>", user, re.S)
     passage = m.group(1) if m else user
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", passage) if len(s.split()) > 6]
@@ -107,5 +108,10 @@ def _mock_reply(user: str) -> str:
     pairs = []
     for i, s in enumerate(sentences[: len(types)]):
         pairs.append({"type": types[i], "question": f"According to the text, what is stated about: "
-                      f"{' '.join(s.split()[:6])}...?", "answer": s})
+                      f"{' '.join(s.split()[:6])}...?", "answer": _reword(s)})
     return json.dumps(pairs)
+
+
+def _reword(sentence: str, every: int = 6) -> str:
+    w = sentence.split()
+    return " ".join(x + (" indeed" if (i + 1) % every == 0 else "") for i, x in enumerate(w))

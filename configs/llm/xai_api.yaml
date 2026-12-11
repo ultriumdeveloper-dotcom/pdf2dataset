@@ -4,6 +4,7 @@
 # BEFORE USING: the IIT plan forbids sending non-public content to hosted AI APIs, and
 # xAI's terms on using outputs to train other models must be checked (README section 6).
 llm:
+  hosted: true             # refused for books under permission (IIT Data List: no hosted AI service)
   provider: openai_compatible
   base_url: https://api.x.ai/v1
   model: grok-4                  # use a model name your xAI account lists

@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -138,7 +139,7 @@ def build_config(source: str, llm: str, agent: str | None = None,
     """Build one run's config from the four layers (see module docstring).
 
     source : name in configs/sources/ or path to a source YAML (gives the PDF and agent)
-    llm    : name in configs/llm/ or path (grok1_local, xai_api, mock, ...)
+    llm    : name in configs/llm/ or path (qwen3_32b_local, grok1_local, xai_api, mock, ...)
     agent  : override the agent named inside the source file (rarely needed)
     extra  : more YAML files to merge last (e.g. a one-off experiment)
     """
@@ -161,13 +162,52 @@ def build_config(source: str, llm: str, agent: str | None = None,
     return cfg
 
 
+# Licences that allow text mining, derivative works, AI training AND commercial use
+# (IIT Delhi Data List, rules for every item). Matched against source.licence, lower-case.
+OPEN_LICENCES = ("cc by", "cc0", "public domain", "government of india", "apache", "mit", "bsd")
+# Licence words that fail the rule even if an allowed word also appears.
+BLOCKED = re.compile(r"\b(nc|nd|sa|non-?commercial|no-?deriv|share-?alike)\b", re.I)
+# What a written permission letter must cover (Data List: four uses + contractor + edition).
+LETTER_COVERS = {"text_mining", "derivative_works", "ai_training", "commercial_use", "contractor"}
+
+
+def licence_problems(cfg: dict) -> list[str]:
+    """Blueprint 10.1: a source enters training only if its licence, or a written
+    permission letter, covers all four uses. Returns a list of problems (empty = cleared)."""
+    s = cfg.get("source") or {}
+    lic = str(s.get("licence") or "").strip()
+    rights = str(s.get("rights") or "").strip().lower()
+    out = []
+    if not lic:
+        out.append("source.licence is blank: record the licence before using a source")
+    if rights == "open":
+        low = lic.lower()
+        if BLOCKED.search(low.replace("cc by", "")) or not any(x in low for x in OPEN_LICENCES):
+            out.append(f"source.licence '{lic}' is not an accepted open licence "
+                       "(CC BY, CC0, public domain, Government of India, Apache, MIT, BSD)")
+    elif rights == "permission":
+        if not str(s.get("permission_ref") or "").strip():
+            out.append("source.permission_ref is blank: no written permission letter is recorded")
+        missing = LETTER_COVERS - set(s.get("permission_covers") or [])
+        if missing:
+            out.append(f"the permission letter does not cover: {', '.join(sorted(missing))}")
+        if not str(s.get("edition") or "").strip():
+            out.append("source.edition is blank: the letter must name the edition")
+    else:
+        out.append("source.rights must be 'open' or 'permission' (Blueprint 10.1)")
+    if rights == "permission" and (cfg.get("llm") or {}).get("hosted"):
+        out.append("a hosted LLM may not see licensed book text (IIT Delhi Data List): use a local model")
+    if not str(s.get("sha256") or "").strip():
+        out.append("source.sha256 is blank: record the file's checksum in the approved data list first")
+    return out
+
+
 def check_config(cfg: dict) -> None:
     """Stop early, with a plain message, on settings that would waste a long run."""
     problems = []
     if not cfg.get("doc_id"):
         problems.append("doc_id is missing in the source file")
-    if not str(_get(cfg, "source.licence") or "").strip():
-        problems.append("source.licence is blank: record the licence status before using a PDF")
+    problems += licence_problems(cfg)
     if not _get(cfg, "generate.pair_types"):
         problems.append("generate.pair_types is empty in the agent profile")
     key = str(_get(cfg, "llm.api_key") or "")

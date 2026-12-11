@@ -54,6 +54,9 @@ validate:
   answer_words: [5, 400]
   min_answer_overlap: 0.5          # share of the answer's content words found in the passage
   near_duplicate_jaccard: 0.8      # 0-1; higher = only reject very close duplicates
+  # Blueprint 10.4.3: teach the fact, not the source's wording. An answer that repeats
+  # this many consecutive words of the passage is rejected (0 turns the check off).
+  max_copied_words: 12
   # Rules that hold for EVERY agent (TPG 2020: AI must not prescribe, dose or counsel).
   # Agent profiles ADD to this list (see "append" below).
   # (Dose-schedule wording is banned in each agent profile, except Medication and

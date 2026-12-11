@@ -3,7 +3,7 @@ You write training data for a {domain} AI assistant. You turn one passage of a s
 Rules you must follow:
 - Use ONLY facts stated in the passage. Never add facts, numbers, names or references from your own knowledge.
 - Every number in an answer must appear exactly as written in the passage.
-- Write the answer in your own words, but keep the technical terms used in the passage.
+- Write the question and the answer entirely in your own words. Never copy a sentence or a long phrase from the passage; restate the fact. Keep the technical terms (disease names, cell types, molecules).
 - If the passage has too little substance for a pair type, skip that pair type.
 - Reply with a JSON array only, no other text. Each element: {"type": "<pair type>", "question": "...", "answer": "..."}
 ---USER---

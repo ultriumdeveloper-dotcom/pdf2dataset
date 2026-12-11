@@ -1,4 +1,4 @@
-"""Stage 1 - extract: PDF -> pages.jsonl (one record per page).
+"""Stage 1 - extract: PDF (or a .txt from `collect`) -> pages.jsonl (one record per page).
 
 For each page:
   1. Read the PDF's own text layer with pypdf.
@@ -100,8 +100,18 @@ def extract(pdf_path: str, out_path: str, cfg: dict) -> dict:
     if mode == "ocr" and not ocr:
         raise SystemExit("mode=ocr needs ocr.enabled: true")
 
-    reader = PdfReader(str(pdf))
     doc_id = cfg.get("doc_id") or pdf.stem
+    if pdf.suffix.lower() in (".txt", ".md"):
+        # Plain-text input (written by `pdf2dataset collect`): a form feed marks a page.
+        parts = pdf.read_text(encoding="utf-8").split("\f")
+        n = write_jsonl(out_path, ({"doc_id": doc_id, "source_pdf": pdf.name, "page": i + 1,
+                                    "method": "text", "text": _clean(t), "chars": len(t)}
+                                   for i, t in enumerate(parts)))
+        summary = {"pages": n, "text": n, "ocr": 0, "empty": 0, "pdf_sha256": sha256_file(pdf)}
+        log.info("extract done: %s", summary)
+        return summary
+
+    reader = PdfReader(str(pdf))
     n = len(reader.pages)
     lo, hi = (first or 1) - 1, min(last or n, n)
     counts = {"text": 0, "ocr": 0, "empty": 0}

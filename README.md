@@ -5,7 +5,15 @@ Turns the PDFs for **every Ultrium agent** (textbooks, guidelines, scanned docum
 | Job | Default model | Licence |
 |---|---|---|
 | Reads scanned pages | [Unlimited-OCR 2](https://github.com/baidu/Unlimited-OCR) (Baidu) | MIT (code and weights) |
-| Writes the Q&A pairs | [Grok-1](https://huggingface.co/xai-org/grok-1) (xAI) on Pragya, or the xAI Grok API | Apache 2.0 / xAI terms |
+| Writes the Q&A pairs | [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) on Pragya (the model the IIT Delhi Data List names); Grok-1 or any OpenAI-style server also works | Apache 2.0 |
+| Finds open-licence text | Europe PMC (PubMed Central open-access subset), CC BY and CC0 only | per article |
+
+**Rules built in** (Build Blueprint 10.1–10.4 and the IIT Delhi Data List):
+- a source runs only if its licence (open) or a recorded written permission letter covers text mining, derivative works, AI training, commercial use and contractor work;
+- the file's SHA-256 must match the approved data list before it is read;
+- answers that copy the source's wording are rejected (teach the fact, not the text);
+- test sets are written read-only to a separate `_locked_test/` folder that training jobs are not given;
+- licensed books are refused if the chosen LLM is a hosted service.
 
 ---
 
@@ -22,9 +30,9 @@ configs/sources/<doc>.yaml       ONE PDF: path, licence, pages, clean-up   --sou
 
 | Folder | What is there now |
 |---|---|
-| `llm/` | `grok1_local` (Grok-1 on Pragya), `xai_api` (hosted Grok), `mock` (offline test) |
+| `llm/` | `qwen3_32b_local` (default, Qwen3-32B on Pragya), `grok1_local` (Grok-1 on Pragya), `xai_api` (hosted Grok; open sources only, with written approval), `mock` (offline test) |
 | `agents/` | One profile per Blueprint agent: pathology, diagnosis, symptoms, lab_results, medication, drug_interactions, chronic_disease, mental_health, nutrition, fitness, sleep, emergency_triage, wellness, and `_template` |
-| `sources/` | `robbins_review_4e` (Pathology), and `_template` |
+| `sources/` | `robbins_review_4e` (Pathology; blocked until its permission letter is recorded), `_template`, and one file per article written by `collect` |
 
 **An agent profile** sets:
 - the **pair types**, which every agent shares (explanation, verdict, abstain) plus its own, such as `red_flag` for Symptoms or `interaction` for Drug Interactions;
@@ -79,6 +87,7 @@ Three parts of the repo are used:
 ## 3. The five stages
 
 ```
+ (collect) ─▶ open-licence articles + approved_data_list.csv + one source file each
  PDF ─▶ extract ─▶ pages.jsonl          page text (text layer, or Unlimited-OCR)
      ─▶ chunk   ─▶ passages.jsonl       300–600-word passages tagged with pages and chapter
      ─▶ generate ─▶ raw_pairs.jsonl     the LLM writes pairs using ONLY that passage
@@ -92,8 +101,9 @@ Three parts of the repo are used:
   - a number that isn't in the passage (an invented figure);
   - an answer that is mostly not from the passage;
   - a banned phrase (prescribing, a diagnosis told to a patient, dose schedules except in the Medication and Drug Interactions agents);
+  - an answer that repeats 12 or more consecutive words of the passage (`max_copied_words`);
   - a duplicate, a missing field or a wrong length.
-- **Split:** done **by passage**, so the test set never asks about text the model trained on. It is stratified by chapter and uses a fixed seed. `manifest.json` stores the PDF fingerprint, every count, the config used (without keys) and the fingerprints of the train and test files.
+- **Split:** the test file goes to `datasets/_locked_test/<agent>/...` (read-only); give training jobs only `datasets/<agent>/`. Done **by passage**, so the test set never asks about text the model trained on. It is stratified by chapter and uses a fixed seed. `manifest.json` stores the PDF fingerprint, every count, the config used (without keys) and the fingerprints of the train and test files.
 - **Review:** these checks catch mechanical faults. A clinician still reviews a sample, as the plan requires.
 
 ---
@@ -107,7 +117,15 @@ pip install -r requirements.txt          # pypdf, pypdfium2, requests, PyYAML
 # 1. dry run: no model, a few seconds
 python -m pdf2dataset run --source robbins_review_4e --llm mock --max-passages 20
 
-# 2a. hosted Grok API: set the key in the shell, never in a file
+# 1b. collect open-licence articles for an agent (internet needed; proxy on at Pragya)
+python -m pdf2dataset collect --agent pathology --max 1000 \
+    --query '(TITLE:"pathogenesis" OR TITLE:"pathophysiology") AND PUB_TYPE:"review"' \
+    --out-dir ~/flash/open_corpus/pathology
+
+# 2. local Qwen3-32B on Pragya (start the server first, section 4a), all sources of one agent
+python -m pdf2dataset batch --agent pathology --keep-going
+
+# 2a. hosted Grok API (open sources only, and only with written approval): set the key in the shell, never in a file
 #     PowerShell: $env:XAI_API_KEY = "<key>"      bash: export XAI_API_KEY=<key>
 python -m pdf2dataset run --source robbins_review_4e --llm xai_api --max-passages 20
 
@@ -121,7 +139,19 @@ python -m pdf2dataset batch --llm grok1_local --keep-going
 
 A run stops at once with a plain message if the licence is blank, the API key isn't set, or the PDF path is wrong.
 
-### 4a. Grok-1 server (Pragya, one full 8-GPU node)
+### 4a. Qwen3-32B server (Pragya, one A100 80 GB, or two for speed)
+```bash
+huggingface-cli download Qwen/Qwen3-32B --local-dir ~/flash/models/Qwen3-32B   # ~66 GB, proxy on, login node
+# in a GPU job (no internet needed):
+vllm serve ~/flash/models/Qwen3-32B --served-model-name Qwen/Qwen3-32B --port 30000 \
+     --max-model-len 8192 --gpu-memory-utilization 0.92        # add --tensor-parallel-size 2 on 2 GPUs
+```
+Point `configs/llm/qwen3_32b_local.yaml` at it (`base_url`), or run the pipeline in the same job against `127.0.0.1`.
+
+### 4c. Baseline score before training
+`tools/baseline_mcq.py` scores the base model on MedMCQA's dev set (optionally one subject) and saves the result, so the score is frozen before any training (Data List, order step 2).
+
+### 4d. Grok-1 server (Pragya, one full 8-GPU node)
 Grok-1 has 314 billion parameters and needs 8 × 80 GB GPUs:
 ```bash
 huggingface-cli download xai-org/grok-1 --local-dir ~/flash/models/grok-1      # ~300 GB, proxy on
@@ -142,8 +172,8 @@ Then set `ocr.enabled: true` and `ocr.base_url` in `configs/defaults.yaml`, or i
 
 ### Pragya internet
 Pragya only reaches the internet through `proxy.sh`. Run it first, then set:
-`export https_proxy=http://proxy82.iitd.ac.in:3128 http_proxy=$https_proxy`
-Port 3128 is the usual one; confirm it with CSC.
+`export https_proxy=http://proxy62.iitd.ac.in:3128 http_proxy=$https_proxy`
+(Use the proxy number your account is assigned.)
 
 ---
 
@@ -153,12 +183,15 @@ Copy one of the files in `configs/llm/` and change `base_url` and `model`. Anyth
 
 ## 6. Licence rules to check before each run
 
-- **Every PDF:** it needs a cleared licence recorded in `licence_register.csv` and in `source.licence`. Shadow-library copies are never allowed.
+- **Every source** must set `source.rights`:
+  - `open`: `source.licence` must be CC BY, CC0, public domain, Government of India, Apache, MIT or BSD. Anything NC, ND or SA is refused (StatPearls, OpenStax and most journal NC licences fail).
+  - `permission`: a commercial book. It needs `edition`, `permission_ref` (the letter) and `permission_covers` listing `text_mining, derivative_works, ai_training, commercial_use, contractor`.
+  - `source.sha256` must be filled in from the approved data list. Copies come from the owner or publisher only; shadow libraries are never allowed.
 - **The pair-writing model:** its licence must allow its outputs to be used to train another model.
   - **Grok-2 forbids it**, so don't use it.
   - Grok-1 (Apache 2.0) is fine.
   - For the xAI API, check xAI's terms of service.
-- **Hosted APIs:** the IIT plan forbids giving non-public content to a hosted AI API, and the Blueprint allows it. Agree which rule applies, in writing, before using `xai_api` on licensed books.
+- **Hosted APIs:** the IIT Delhi Data List says no hosted AI service may see the material. The pipeline refuses `permission` sources with a hosted LLM; using one even for open sources needs written approval.
 - **Code licences:** no GPL or AGPL code is used. That's why PyMuPDF (AGPL) was not used.
 
 ## 7. Files
@@ -168,11 +201,14 @@ configs/        defaults.yaml, llm/, agents/, sources/   (see section 1)
 prompts/        generate.txt, the instructions given to the LLM ({passage}, {pair_types}, ...)
 pdf2dataset/
   __main__.py   command line: run one source, one stage, or a batch; merges per agent
-  common.py     config layering, JSONL, hashing
+  collect.py    stage 0: open-licence articles + approved data list
+  common.py     config layering, licence checks, JSONL, hashing
   extract.py    stage 1, including the Unlimited-OCR client
   chunk.py      stage 2
   generate.py   stage 3 (resumable, parallel)
   llm.py        any-LLM client + offline mock
   validate.py   stage 4
   split.py      stage 5 + manifest
+tools/
+  baseline_mcq.py   base-model score on MedMCQA before training
 ```

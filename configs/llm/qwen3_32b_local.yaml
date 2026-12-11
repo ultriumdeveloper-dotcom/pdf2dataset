@@ -1,0 +1,19 @@
+# Qwen3-32B (Apache 2.0) on a Pragya GPU node, served by vLLM or SGLang.
+# This is the model the IIT Delhi Data List (item 2) names for writing training pairs
+# and grading answers. It stays on the HPC: nothing is sent to a hosted AI service.
+#
+# Start the server on the GPU node first (README section 4a), then set base_url to it.
+llm:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:30000/v1
+  model: Qwen/Qwen3-32B
+  api_key: ""
+  temperature: 0.3
+  max_tokens: 2048
+  timeout_s: 600
+  max_retries: 4
+  extra_body:
+    # Qwen3 "thinking" adds a long reasoning block before the answer; JSON-only output
+    # does not need it, and turning it off makes generation several times faster.
+    chat_template_kwargs:
+      enable_thinking: false

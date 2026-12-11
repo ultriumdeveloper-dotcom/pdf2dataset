@@ -8,6 +8,8 @@ reason is written to rejected.jsonl so a reviewer can see what was removed and w
   grounded    every number in the answer appears in the source passage
               (the "zero unsourced values" rule: the model may not invent figures)
   overlap     enough of the answer's content words come from the passage
+  copied      the answer must not copy a long run of words from the passage
+              (Blueprint 10.4.3: teach the fact without reproducing the source's wording)
   banned      none of the configured banned phrases (e.g. dosing or prescribing language)
   duplicate   not an exact or near duplicate of an earlier question (word shingles)
 
@@ -39,6 +41,7 @@ def validate(raw_path: str, passages_path: str, out_path: str, rejected_path: st
     a_min, a_max = v.get("answer_words", [5, 400])
     min_overlap = float(v.get("min_answer_overlap", 0.5))
     near_dup = float(v.get("near_duplicate_jaccard", 0.8))
+    max_copy = int(v.get("max_copied_words", 12))
     banned = [re.compile(p, re.I) for p in v.get("banned_patterns", [])]
     passages = {p["passage_id"]: p for p in read_jsonl(passages_path)}
 
@@ -63,6 +66,8 @@ def validate(raw_path: str, passages_path: str, out_path: str, rejected_path: st
         src_words = set(WORD.findall(src.lower()))
         if content and sum(w in src_words for w in content) / len(content) < min_overlap:
             reject(p, "overlap"); continue
+        if max_copy and _shingles(a, max_copy) & _shingles(src, max_copy) and len(a.split()) >= max_copy:
+            reject(p, "copied"); continue
         if any(b.search(a) for b in banned):
             reject(p, "banned"); continue
         key = " ".join(WORD.findall(q.lower()))

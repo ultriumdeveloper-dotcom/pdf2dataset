@@ -1,14 +1,27 @@
 # TEMPLATE source profile. Copy to configs/sources/<doc_id>.yaml and fill in.
 # Files whose name starts with "_" are skipped by the batch command.
+# (Open-access articles get their profiles written for you by `pdf2dataset collect`.)
 
-doc_id: CHANGE_ME                  # short, unique, no spaces (e.g. harrison_21e)
+doc_id: CHANGE_ME                  # short, unique, no spaces (e.g. icmr_stw_dr_2023)
 agent: CHANGE_ME                   # one of configs/agents/*.yaml (e.g. diagnosis)
-pdf: CHANGE_ME.pdf                 # full path to the PDF
+pdf: CHANGE_ME.pdf                 # full path; from the owner's site or the publisher, never a mirror
 
 source:
   title: ""
   publisher: ""
-  licence: ""                      # REQUIRED: the licence_register.csv status for this title
+  version: ""                      # edition, release or publication date
+  download_date: ""
+  url: ""
+  # --- rights (Build Blueprint 10.1). The run stops unless one of these is complete. ---
+  rights: open                     # open | permission
+  # open: licence must be CC BY, CC0, public domain, Government of India, Apache, MIT or BSD
+  #       (anything NC, ND or SA is refused)
+  licence: ""
+  # permission (commercial books): a written letter naming the edition and covering all five
+  # edition: ""
+  # permission_ref: ""
+  # permission_covers: [text_mining, derivative_works, ai_training, commercial_use, contractor]
+  sha256: ""                       # REQUIRED: checksum as entered in the approved data list
 
 extract:
   first_page: 1                    # first page with real content
