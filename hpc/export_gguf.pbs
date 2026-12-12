@@ -1,0 +1,26 @@
+#!/bin/bash
+# Turn a trained adapter into one 4-bit GGUF file for the public agent page (CPU inference).
+#   qsub -v AGENT=pathology_agent,ADAPTER=$HOME/flash/adapters/pathology_v2r2/final,TAG=v2r2 hpc/export_gguf.pbs
+# Output: ~/flash/export/<AGENT>-<TAG>-Q4_K_M.gguf  (about 4.4 GB)
+# Needs llama.cpp in ~/flash/tools/llama.cpp (convert script + build/bin/llama-quantize).
+#PBS -N export
+#PBS -q standard
+#PBS -P ultrium.spons
+#PBS -l select=1:ncpus=8:ngpus=1:mem=64gb
+#PBS -l walltime=01:00:00
+#PBS -j oe
+set -euo pipefail
+: "${AGENT:?set AGENT}"; : "${ADAPTER:?set ADAPTER}"; : "${TAG:?set TAG}"
+: "${BASE:=$HOME/flash/models/BioMistral-7B}"; : "${LLAMACPP:=$HOME/flash/tools/llama.cpp}"
+WORK=$HOME/flash/merged/${AGENT}-${TAG}; OUT=$HOME/flash/export; mkdir -p "$OUT"
+module load conda-2025/pytorch-gpu-2.9.1/py3.14
+source "$HOME/flash/biomistral-env/bin/activate"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
+python "$HOME/flash/pdf2dataset/tools/merge_adapter.py" --base "$BASE" --adapter "$ADAPTER" --out "$WORK"
+deactivate
+source "$HOME/flash/vllm-env/bin/activate"      # has gguf + sentencepiece for the converter
+python "$LLAMACPP/convert_hf_to_gguf.py" "$WORK" --outtype f16 --outfile "$WORK/model-f16.gguf"
+"$LLAMACPP/build/bin/llama-quantize" "$WORK/model-f16.gguf" "$OUT/${AGENT}-${TAG}-Q4_K_M.gguf" Q4_K_M
+rm -f "$WORK/model-f16.gguf"
+sha256sum "$OUT/${AGENT}-${TAG}-Q4_K_M.gguf"
+echo EXPORT_DONE
