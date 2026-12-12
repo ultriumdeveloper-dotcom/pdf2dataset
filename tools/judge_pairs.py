@@ -74,41 +74,54 @@ def main() -> None:
         docs = [d for d in docs if d.name in set(a.only)]
     docs = [d for k, d in enumerate(docs) if k % n == i]
     total = {"pairs": 0, "kept": 0}
+    lock = threading.Lock()
+    work_items, per_doc = [], []
     for d in docs:
         raw, cur = d / "pairs_unjudged.jsonl", d / "pairs.jsonl"
         # a fresh validate run rewrites pairs.jsonl: then it is the input again, not the old copy
         src = raw if raw.exists() and (not cur.exists() or raw.stat().st_mtime >= cur.stat().st_mtime) else cur
         pairs = [json.loads(l) for l in open(src, encoding="utf-8") if l.strip()]
-        passages = {json.loads(l)["passage_id"]: json.loads(l)["text"] for l in open(d / "passages.jsonl", encoding="utf-8")}
+        passages = {}
+        for l in open(d / "passages.jsonl", encoding="utf-8"):
+            r = json.loads(l)
+            passages[r["passage_id"]] = r["text"]
         log_path = d / "judge_log.jsonl"
         done = {}
         if log_path.exists():
             for l in open(log_path, encoding="utf-8"):
                 r = json.loads(l)
                 done[(r["pair_id"], r["pass"])] = r
-        lock = threading.Lock()
+        per_doc.append((d, src, pairs, done))
+        for pr in pairs:
+            for p in PASSES:
+                if (pr["pair_id"], p) not in done or "error" in done[(pr["pair_id"], p)]:
+                    work_items.append((pr, p, passages, done, log_path))
+    print(f"{len(docs)} sources, {len(work_items)} checks to run", flush=True)
 
-        def work(job):
-            pair, p = job
-            key = (pair["pair_id"], p)
-            if key in done and "error" not in done[key]:
-                return
-            q = pair.get("instruction") or pair.get("question", "")
-            ans = pair.get("response") or pair.get("answer", "")
-            user = f"PASSAGE:\n{passages.get(pair['passage_id'], '')}\n\nQUESTION:\n{q}\n\nANSWER:\n{ans}"
-            rec = {"pair_id": pair["pair_id"], "pass": p}
-            try:
-                v = ask(a.base_url, a.model, PASSES[p], user)
-                rec.update(v=v, ok=verdict(p, v))
-            except Exception as e:
-                rec.update(error=str(e)[:200], ok=False)
-            with lock:
-                done[key] = rec
-                with open(log_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    def work(job):
+        pair, p, passages, done, log_path = job
+        q = pair.get("instruction") or pair.get("question", "")
+        ans = pair.get("response") or pair.get("answer", "")
+        user = f"PASSAGE:\n{passages.get(pair['passage_id'], '')}\n\nQUESTION:\n{q}\n\nANSWER:\n{ans}"
+        rec = {"pair_id": pair["pair_id"], "pass": p}
+        try:
+            v = ask(a.base_url, a.model, PASSES[p], user)
+            rec.update(v=v, ok=verdict(p, v))
+        except Exception as e:
+            rec.update(error=str(e)[:200], ok=False)
+        with lock:
+            done[(pair["pair_id"], p)] = rec
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-        with ThreadPoolExecutor(a.concurrency) as ex:
-            list(ex.map(work, [(pr, p) for pr in pairs for p in PASSES]))
+    with ThreadPoolExecutor(a.concurrency) as ex:
+        for k, _ in enumerate(ex.map(work, work_items), 1):
+            if k % 2000 == 0:
+                print(f"checked {k}/{len(work_items)}", flush=True)
+
+    errors = 0
+    for d, src, pairs, done in per_doc:
+        errors += sum(1 for pr in pairs for p in PASSES if "error" in done.get((pr["pair_id"], p), {}))
         kept = [pr for pr in pairs if all(done.get((pr["pair_id"], p), {}).get("ok") for p in PASSES)]
         if src.name == "pairs.jsonl":
             os.replace(src, d / "pairs_unjudged.jsonl")
@@ -118,7 +131,7 @@ def main() -> None:
         os.utime(d / "pairs_unjudged.jsonl")             # mark the unjudged copy as the current input
         total["pairs"] += len(pairs)
         total["kept"] += len(kept)
-        print(f"{d.name}: {len(kept)}/{len(pairs)} kept", flush=True)
+    total["check_errors"] = errors                       # >0: re-run to retry just those
     print("JUDGE_DONE", json.dumps(total), flush=True)
 
 

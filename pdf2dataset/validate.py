@@ -59,12 +59,15 @@ def validate(raw_path: str, passages_path: str, out_path: str, rejected_path: st
             reject(p, "schema"); continue
         if not (q_min <= len(q.split()) <= q_max and a_min <= len(a.split()) <= a_max):
             reject(p, "length"); continue
-        src_nums = {n.replace(",", "") for n in NUM.findall(src)}
+        # Values given in the question (a case's own lab results) are not invented by the answer.
+        src_nums = {n.replace(",", "") for n in NUM.findall(src + " " + q)}
         if any(n.replace(",", "") not in src_nums for n in NUM.findall(a)):
             reject(p, "grounded"); continue
         content = [w for w in WORD.findall(a.lower()) if w not in STOP and len(w) > 2]
-        src_words = set(WORD.findall(src.lower()))
-        if content and sum(w in src_words for w in content) / len(content) < min_overlap:
+        src_words = set(WORD.findall((src + " " + q).lower()))
+        # An "I can't tell" answer names what is missing, so it cannot echo the passage.
+        abstains = a.lstrip().lower().startswith("verdict: cannot_assess")
+        if content and not abstains and sum(w in src_words for w in content) / len(content) < min_overlap:
             reject(p, "overlap"); continue
         if max_copy and _shingles(a, max_copy) & _shingles(src, max_copy) and len(a.split()) >= max_copy:
             reject(p, "copied"); continue

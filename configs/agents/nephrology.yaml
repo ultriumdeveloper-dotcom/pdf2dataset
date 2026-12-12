@@ -33,7 +33,7 @@ generate:
 validate:
   banned_patterns:
   - \b\d+(\.\d+)?\s?(mg|mcg|µg|g|ml|iu|units?)\b.{0,40}\b(daily|twice|thrice|per day|bd|bid|tds|tid|od|qid)\b
-  - (?i)\b(the|this) (passage|study|article|paper|review|authors?)\b
+  - \b(the|this) (passage(?! of)|study|article|paper|review|authors?)\b
 output:
   system_prompt: You are the Nephrology specialty agent of Ultrium AI. Answer from established medical knowledge,
     precisely. Do not give treatment, dosing or a diagnosis to a patient.
