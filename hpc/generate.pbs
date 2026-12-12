@@ -11,7 +11,7 @@
 #PBS -q standard
 #PBS -P ultrium.spons
 #PBS -l select=1:ncpus=8:ngpus=1:mem=120gb
-#PBS -l walltime=03:00:00
+#PBS -l walltime=05:00:00
 #PBS -j oe
 set -euo pipefail
 : "${AGENT:?set AGENT}"; : "${SHARD:=0}"; : "${NSHARD:=1}"
@@ -38,4 +38,13 @@ printf 'llm:\n  base_url: http://127.0.0.1:%s/v1\ngenerate:\n  concurrency: 48\n
 python -m pdf2dataset batch --agent "$AGENT" --stages generate --shard "$SHARD/$NSHARD" \
        --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going \
        --extra-config "$EXTRA"
+if [ "${JUDGE:-0}" = 1 ]; then
+  # Same shard, same server: rule checks, then the two-pass accuracy check by the model.
+  python -m pdf2dataset batch --agent "$AGENT" --stages validate --shard "$SHARD/$NSHARD" \
+         --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going --extra-config "$EXTRA" 2>&1 | tail -2
+  DOCS=$(python -m pdf2dataset batch --agent "$AGENT" --shard "$SHARD/$NSHARD" \
+         --llm qwen3_32b_local --out-root "$OUT_ROOT" --list-sources 2>/dev/null)
+  python "$P2D/tools/judge_pairs.py" --agent "$AGENT" --out-root "$OUT_ROOT" \
+         --base-url "http://127.0.0.1:$PORT/v1" --model "$SERVED" --only $DOCS
+fi
 echo "=== $(date +%T) SHARD_DONE"

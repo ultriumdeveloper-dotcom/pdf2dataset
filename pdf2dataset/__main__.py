@@ -138,7 +138,8 @@ def main() -> None:
     ap.add_argument("--extra-config", nargs="*", default=[], help="more YAML files merged last")
     ap.add_argument("--max-passages", type=int, help="trial: only the first N passages per PDF")
     ap.add_argument("--keep-going", action="store_true", help="batch: continue if one PDF fails")
-    ap.add_argument("--stages", help="batch: only these stages, comma-separated (default: all five)")
+    ap.add_argument("--list-sources", action="store_true", help="batch: print this shard's doc ids and stop")
+    ap.add_argument("--stages", help="run or batch: only these stages, comma-separated (default: all five)")
     ap.add_argument("--shard", help="batch: 'i/N' = only every N-th source starting at i (0-based), "
                                     "so N GPU jobs can generate in parallel; run once more without it to finish")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -155,7 +156,7 @@ def main() -> None:
     if a.command != "batch":
         if not a.source:
             ap.error("--source is required")
-        run_source(a.source, a, STAGES if a.command == "run" else [a.command])
+        run_source(a.source, a, (a.stages.split(",") if a.stages else STAGES) if a.command == "run" else [a.command])
         return
 
     # batch: every configs/sources/*.yaml (skipping "_template"-style files),
@@ -181,6 +182,9 @@ def main() -> None:
                 mine.append(p)
         sources = mine
         log.info("shard %d/%d: %d sources, %d passages (all shards: %s)", i, n, len(sources), load[i], load)
+    if a.list_sources:
+        print(" ".join(_read_yaml(p).get("doc_id", p.stem) for p in sources))
+        return
     stages = a.stages.split(",") if a.stages else STAGES
     agent_filter, a.agent = a.agent, None          # each source uses its own agent
     failed, agents = [], set()

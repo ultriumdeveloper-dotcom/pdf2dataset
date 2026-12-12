@@ -1,0 +1,24 @@
+# Source profile: commercial title, no permission letter on file. The project owner decided to use it
+# anyway (rights: override) and accepts the risk. Pairs are rewritten in new words (no-copy check), made
+# only with a local model on Pragya, kept in their own folder, and never published.
+doc_id: manual_of_nephrology_8e
+agent: nephrology
+pdf: ~/flash/books/nephrology/manual_of_nephrology.pdf
+
+source:
+  title: "Manual of Nephrology (ed. Schrier)"
+  publisher: "Wolters Kluwer"
+  edition: "8th (2015)"
+  rights: override
+  licence: "Wolters Kluwer, all rights reserved; no permission letter (owner override)"
+  approved_by: "Ultrium owner"
+  approved_date: "2026-12-12"
+  approval_note: "Owner's decision: use without a letter for an open-source, non-profit project; owner accepts the risk"
+  permission_ref: ""
+  sha256: "a3c85b6649e2785f595ff3352949d8a6403017c654e5d2c9f199f1c0b3ed8e25"
+
+extract:
+  first_page: 12              # skip cover, copyright and contents pages
+
+generate:
+  max_passages: 0                  # use every passage of this book
