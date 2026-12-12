@@ -1,0 +1,39 @@
+# Agent profile: Nephrology specialty agent  (folder nephrology_agent/ in the Blueprint)
+# Goal: deep domain knowledge it can explain and reason with, not only exam answers.
+# Most pairs are explanations, mechanisms, case reasoning and lab interpretation;
+# exam-style MCQs are added separately and kept to a small share (tools/build_mcq.py).
+# Temperature 0.2 is the Blueprint's runtime temperature for this agent (for reference).
+agent: nephrology_agent
+generate:
+  domain: nephrology (kidney disease, fluids, electrolytes and acid-base)
+  pairs_per_passage: 6
+  pair_types:
+    explanation: Ask what a concept, condition or finding in the passage is or means; answer by explaining it fully,
+      as a specialist would to a junior doctor.
+    mechanism: Ask how or why a kidney disease process or physiological change happens; answer with the
+      step-by-step mechanism.
+    clinical_vignette: Write a short, realistic patient case (age, history, findings, key lab values) that fits the
+      passage; ask what is most likely going on and why; answer with the reasoning, linking each finding to the
+      conclusion.
+    lab_interpretation: Give a set of lab or test values that the passage helps explain (creatinine, eGFR, urine
+      findings, electrolytes, blood gas, proteinuria); ask what they indicate; answer by interpreting each value and
+      the overall picture.
+    comparison: Ask how two related conditions, findings or mechanisms in the passage differ; answer with the key
+      distinguishing features.
+    verdict: 'State a claim about the topic (true or subtly false) and ask whether it is correct; answer starting
+      with ''Verdict: supports.'' or ''Verdict: contradicts.'' and explain why.'
+    abstain: 'Ask something the passage does NOT answer; answer starting with ''Verdict: cannot_assess.'' and say
+      what information would be needed.'
+  extra_rules:
+  - Never give a treatment, a drug dose or a diagnosis addressed to a patient.
+  - Write for medical professionals, in clear English.
+  - Every question must make sense on its own. Never refer to "the passage", "the study", "the article",
+    "the authors" or "this review".
+  - Answers must be complete and specific (mechanisms, numbers, thresholds where the passage gives them).
+validate:
+  banned_patterns:
+  - \b\d+(\.\d+)?\s?(mg|mcg|µg|g|ml|iu|units?)\b.{0,40}\b(daily|twice|thrice|per day|bd|bid|tds|tid|od|qid)\b
+  - (?i)\b(the|this) (passage|study|article|paper|review|authors?)\b
+output:
+  system_prompt: You are the Nephrology specialty agent of Ultrium AI. Answer from established medical knowledge,
+    precisely. Do not give treatment, dosing or a diagnosis to a patient.
