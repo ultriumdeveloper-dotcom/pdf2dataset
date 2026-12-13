@@ -35,15 +35,33 @@ cd "$P2D"
 # Settings go in a real file: a <(...) pipe can be read only once, so later sources lost them.
 EXTRA="$HOME/flash/joblogs/gen_${AGENT}_${SHARD}.extra.yaml"
 printf 'llm:\n  base_url: http://127.0.0.1:%s/v1\ngenerate:\n  concurrency: 48\n  max_passages: %s\n' "$PORT" "$MAX_PASSAGES" > "$EXTRA"
-python -m pdf2dataset batch --agent "$AGENT" --stages generate --shard "$SHARD/$NSHARD" \
-       --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going \
-       --extra-config "$EXTRA"
+# Each source is small (an article gives ~3 passages), so one batch process would keep only a
+# few requests in flight. Run SUB processes side by side, each on a slice of this shard.
+: "${SUB:=12}"
+NS=$((NSHARD * SUB))
+run_slices() {   # $1 = stage
+  local pids=() k
+  for k in $(seq 0 $((SUB - 1))); do
+    python -m pdf2dataset batch --agent "$AGENT" --stages "$1" --shard "$((SHARD * SUB + k))/$NS" \
+           --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going --extra-config "$EXTRA" \
+           > "$HOME/flash/joblogs/${1}_${AGENT}_${SHARD}_${k}.log" 2>&1 &
+    pids+=($!)
+  done
+  for k in "${pids[@]}"; do wait "$k" || true; done
+  grep -h "batch done" "$HOME/flash/joblogs/${1}_${AGENT}_${SHARD}_"*.log | tail -n "$SUB"
+}
+echo "=== $(date +%T) generate ($SUB slices)"
+run_slices generate
 if [ "${JUDGE:-0}" = 1 ]; then
   # Same shard, same server: rule checks, then the two-pass accuracy check by the model.
-  python -m pdf2dataset batch --agent "$AGENT" --stages validate --shard "$SHARD/$NSHARD" \
-         --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going --extra-config "$EXTRA" 2>&1 | tail -2
-  DOCS=$(python -m pdf2dataset batch --agent "$AGENT" --shard "$SHARD/$NSHARD" \
-         --llm qwen3_32b_local --out-root "$OUT_ROOT" --list-sources 2>/dev/null)
+  echo "=== $(date +%T) validate"
+  run_slices validate
+  DOCS=""
+  for k in $(seq 0 $((SUB - 1))); do
+    DOCS="$DOCS $(python -m pdf2dataset batch --agent "$AGENT" --shard "$((SHARD * SUB + k))/$NS" \
+         --llm qwen3_32b_local --out-root "$OUT_ROOT" --list-sources 2>/dev/null)"
+  done
+  echo "=== $(date +%T) judge"
   python "$P2D/tools/judge_pairs.py" --agent "$AGENT" --out-root "$OUT_ROOT" \
          --base-url "http://127.0.0.1:$PORT/v1" --model "$SERVED" --only $DOCS
 fi
