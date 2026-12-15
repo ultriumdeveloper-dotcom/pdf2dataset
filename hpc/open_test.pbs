@@ -1,0 +1,61 @@
+#!/bin/bash
+# Open-answer test for one agent, in three steps (1 GPU each). Chain them with -W depend=afterok:
+#   W=$(qsub -v MODE=write,AGENT=nephrology hpc/open_test.pbs)
+#   A1=$(qsub -W depend=afterok:$W -v MODE=answer,AGENT=nephrology,TAG=base hpc/open_test.pbs)
+#   A2=$(qsub -W depend=afterok:$W -v MODE=answer,AGENT=nephrology,TAG=v1,ADAPTER=<dir>/final hpc/open_test.pbs)
+#   qsub -W depend=afterok:$A1:$A2 -v MODE=grade,AGENT=nephrology hpc/open_test.pbs
+# write : Qwen writes questions + reference answers from the held-out articles, two-pass checked
+# answer: BioMistral (optionally + adapter) answers every question in its own words
+# grade : Qwen grades every answers_*.jsonl against the reference answers
+#PBS -N open_test
+#PBS -q standard
+#PBS -P ultrium.spons
+#PBS -l select=1:ncpus=8:ngpus=1:mem=120gb
+#PBS -l walltime=02:00:00
+#PBS -j oe
+set -euo pipefail
+: "${MODE:?set MODE (write|answer|grade)}"; : "${AGENT:?set AGENT}"
+: "${P2D:=$HOME/flash/pdf2dataset}"; : "${PORT:=30100}"
+: "${LOCKED:=$HOME/flash/datasets/_locked_test/$AGENT}"; : "${EVAL:=$HOME/flash/eval/$AGENT}"
+: "${BASE:=$HOME/flash/models/BioMistral-7B}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
+mkdir -p "$EVAL"
+TEST="$LOCKED/open_test.jsonl"
+
+start_qwen() {
+  source "$HOME/flash/vllm-env/bin/activate"
+  vllm serve "$HOME/flash/models/Qwen3-32B" --served-model-name Qwen/Qwen3-32B --port "$PORT" \
+       --max-model-len 8192 --gpu-memory-utilization 0.92 > "$EVAL/open_${MODE}.vllm.log" 2>&1 &
+  SERVER=$!
+  trap 'kill $SERVER 2>/dev/null || true' EXIT
+  until curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
+    kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "$EVAL/open_${MODE}.vllm.log"; exit 1; }
+    sleep 10
+  done
+  echo "=== $(date +%T) server ready"
+}
+
+case "$MODE" in
+  write)
+    start_qwen
+    SYSTEM=$(python -c "import yaml,sys; print(yaml.safe_load(open('$P2D/configs/agents/$AGENT.yaml'))['output']['system_prompt'])")
+    cd "$P2D/tools"
+    python make_open_test.py --articles "$LOCKED/heldout_articles" --out "$TEST" \
+           --base-url "http://127.0.0.1:$PORT/v1" --system "$SYSTEM"
+    chmod 444 "$TEST" ;;
+  answer)
+    : "${TAG:?set TAG}"
+    module load conda-2025/pytorch-gpu-2.9.1/py3.14
+    source "$HOME/flash/biomistral-env/bin/activate"
+    python "$P2D/tools/eval_open.py" answer --test "$TEST" --base "$BASE" ${ADAPTER:+--adapter "$ADAPTER"} \
+           --out "$EVAL/answers_${TAG}.jsonl" ;;
+  grade)
+    start_qwen
+    for f in "$EVAL"/answers_*.jsonl; do
+      t=$(basename "$f" .jsonl); t=${t#answers_}
+      echo "=== grading $t"
+      python "$P2D/tools/eval_open.py" grade --answers "$f" --out "$EVAL/open_grade_${t}.json" \
+             --base-url "http://127.0.0.1:$PORT/v1"
+    done ;;
+esac
+echo "=== $(date +%T) OPEN_TEST_${MODE}_DONE"
