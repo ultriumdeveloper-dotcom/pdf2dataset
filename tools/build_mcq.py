@@ -32,6 +32,8 @@ def main() -> None:
     ap.add_argument("--exclude", nargs="*", default=[], help="test files whose questions must not be used")
     ap.add_argument("--out", required=True)
     ap.add_argument("--subjects", nargs="*", default=[], help="keep all questions of these subjects")
+    ap.add_argument("--keywords", default="", help="regex: also keep questions whose text or topic matches it")
+    ap.add_argument("--max-keep", type=int, default=0, help="cap on subject/keyword matches (0 = all)")
     ap.add_argument("--other", type=int, default=0, help="plus this many random questions from other subjects")
     ap.add_argument("--max-exp-words", type=int, default=120)
     ap.add_argument("--source-id", default="medmcqa_train")
@@ -57,9 +59,17 @@ def main() -> None:
         rows.append((r, k))
 
     rnd = random.Random(a.seed)
-    keep = [x for x in rows if x[0].get("subject_name") in a.subjects] if a.subjects else rows
-    if a.subjects and a.other:
-        rest = [x for x in rows if x[0].get("subject_name") not in a.subjects]
+    kw = re.compile(a.keywords, re.I) if a.keywords else None
+
+    def match(r):
+        return (r.get("subject_name") in a.subjects or
+                bool(kw and kw.search(f"{r['question']} {r.get('topic_name') or ''}")))
+    picked = bool(a.subjects or kw)
+    keep = [x for x in rows if match(x[0])] if picked else rows
+    if a.max_keep and len(keep) > a.max_keep:
+        keep = rnd.sample(keep, a.max_keep)
+    if picked and a.other:
+        rest = [x for x in rows if not match(x[0])]
         keep += rnd.sample(rest, min(a.other, len(rest)))
     rnd.shuffle(keep)
 
@@ -78,7 +88,7 @@ def main() -> None:
                 "subject": r.get("subject_name", ""),
             }, ensure_ascii=False) + "\n")
     print(json.dumps({"written": len(keep), "dropped_as_test_overlap": dropped,
-                      "subjects": a.subjects, "other": a.other, "out": a.out}))
+                      "subjects": a.subjects, "keywords": a.keywords, "other": a.other, "out": a.out}))
 
 
 if __name__ == "__main__":
