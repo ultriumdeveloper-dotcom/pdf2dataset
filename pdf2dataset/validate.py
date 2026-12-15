@@ -43,6 +43,8 @@ def validate(raw_path: str, passages_path: str, out_path: str, rejected_path: st
     near_dup = float(v.get("near_duplicate_jaccard", 0.8))
     max_copy = int(v.get("max_copied_words", 12))
     banned = [re.compile(p, re.I) for p in v.get("banned_patterns", [])]
+    # Questions about one paper's methods (its cohort, statistics, endpoints) teach no domain knowledge.
+    banned_q = [re.compile(p, re.I) for p in v.get("banned_question_patterns", [])]
     passages = {p["passage_id"]: p for p in read_jsonl(passages_path)}
 
     kept, rejected, seen_exact, seen_sh = [], [], set(), []
@@ -73,6 +75,8 @@ def validate(raw_path: str, passages_path: str, out_path: str, rejected_path: st
             reject(p, "copied"); continue
         if any(b.search(a) for b in banned):
             reject(p, "banned"); continue
+        if any(b.search(q) for b in banned_q):
+            reject(p, "study_method"); continue
         key = " ".join(WORD.findall(q.lower()))
         sh = _shingles(q)
         if key in seen_exact or any(len(sh & s) / max(1, len(sh | s)) >= near_dup for s in seen_sh[-2000:]):

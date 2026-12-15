@@ -34,6 +34,13 @@ validate:
   banned_patterns:
   - \b\d+(\.\d+)?\s?(mg|mcg|µg|g|ml|iu|units?)\b.{0,40}\b(daily|twice|thrice|per day|bd|bid|tds|tid|od|qid)\b
   - \b(the|this) (passage(?! of)|study|article|paper|review|authors?)\b
+  banned_question_patterns:
+  - \b(the|this|that) (passage(?! of)|text|article|paper|review|excerpt|section|authors?)\b
+  - \b(described|mentioned|listed|discussed|stated|presented) (above|here|in the)\b
+  - \b(this|the|these) (study|trial|cohort|analysis|survey|meta-analysis|investigation|researchers?|investigators?|participants|vignettes?|dataset)\b
+  - \b(were|was) (enrolled|recruited|randomi[sz]ed|included|excluded)\b
+  - \bstatistical(ly)? (method|analysis|test)
+  - \b(p[- ]value|odds ratio|hazard ratio|confidence interval|logistic regression|nonparametric|kaplan|cox model|sample size|inclusion criteria|exclusion criteria|primary endpoint|primary outcome|secondary outcome|follow-up period|study design|study population)\b
 output:
   system_prompt: You are the Nephrology specialty agent of Ultrium AI. Answer from established medical knowledge,
     precisely. Do not give treatment, dosing or a diagnosis to a patient.
