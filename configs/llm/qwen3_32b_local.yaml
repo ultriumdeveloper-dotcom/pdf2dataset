@@ -17,3 +17,7 @@ llm:
     # does not need it, and turning it off makes generation several times faster.
     chat_template_kwargs:
       enable_thinking: false
+serve:                                   # read by hpc/serve.sh
+  model_dir: ~/flash/models/Qwen3-32B
+  vllm_args: --max-model-len 8192
+  env: ~/flash/vllm-env

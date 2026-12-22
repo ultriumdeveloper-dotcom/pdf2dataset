@@ -1,0 +1,23 @@
+# Qwen3.8-27B (Apache 2.0, released Aug 2026): the newer dense Qwen, a candidate to replace
+# Qwen3-32B as the pair WRITER. NOT the default: the IIT Delhi Data List names Qwen3-32B, so use
+# this only after the Data List is updated.   --llm qwen3_8_27b_local   (or LLM=qwen3_8_27b_local
+# for hpc/generate.pbs). Same family as Qwen3-32B, so never use it to CHECK Qwen-written pairs.
+# One 80 GB GPU. Download: bash hpc/hf_download.sh Qwen/Qwen3.8-27B ~/flash/models/Qwen3.8-27B
+llm:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:30000/v1
+  model: Qwen/Qwen3.8-27B
+  api_key: ""
+  temperature: 0.3
+  max_tokens: 2048
+  timeout_s: 600
+  max_retries: 4
+  extra_body:
+    # JSON-only output needs no reasoning block; off is several times faster (as for Qwen3-32B).
+    # Check the key name against the model card when it is first served.
+    chat_template_kwargs:
+      enable_thinking: false
+serve:                                   # read by hpc/serve.sh
+  model_dir: ~/flash/models/Qwen3.8-27B
+  vllm_args: --max-model-len 8192
+  env: ~/flash/vllm-env

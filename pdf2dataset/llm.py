@@ -64,7 +64,7 @@ class LLMClient:
         """Send one system + user message; return the reply text.
         Retries with exponential backoff on network errors and 429/5xx replies."""
         if self.cfg.provider == "mock":
-            return _mock_reply(user)
+            return final_text(_mock_reply(user))
         if self.cfg.provider == "hf_local":
             return _HFBatcher.get(self.cfg).chat(system, user)
         url = self.cfg.base_url.rstrip("/") + "/chat/completions"
@@ -82,7 +82,12 @@ class LLMClient:
             try:
                 r = self.session.post(url, json=body, headers=headers, timeout=self.cfg.timeout_s)
                 if r.status_code == 200:
-                    return r.json()["choices"][0]["message"]["content"] or ""
+                    choice = r.json()["choices"][0]
+                    text = final_text(choice["message"].get("content") or "")
+                    if not text and choice.get("finish_reason") == "length":
+                        # a reasoning model used every token on thinking: raise max_tokens in the profile
+                        raise LLMError(f"reply cut off before the answer (max_tokens {self.cfg.max_tokens})")
+                    return text
                 if r.status_code not in (408, 429) and r.status_code < 500:
                     raise LLMError(f"HTTP {r.status_code}: {r.text[:300]}")   # not worth retrying
                 log.warning("LLM HTTP %s (attempt %d)", r.status_code, attempt)
@@ -91,6 +96,21 @@ class LLMClient:
             time.sleep(delay + random.random())
             delay *= 2
         raise LLMError(f"gave up after {self.cfg.max_retries} attempts")
+
+
+THINK = re.compile(r"<think>.*?(</think>|$)", re.S)
+
+
+def final_text(reply: str) -> str:
+    """The answer part of a reply, without any reasoning before it.
+
+    Reasoning models (Baichuan-M2, OLMo-3.1-Think, Qwen3 with thinking on) write a
+    <think>...</think> block first. vLLM with a reasoning parser already moves it out of
+    the reply (gpt-oss always works that way); without a parser it is still in the text, so
+    it is cut here. An unclosed <think> means the answer never came: the result is empty."""
+    if "</think>" in reply:
+        reply = reply.rsplit("</think>", 1)[1]
+    return THINK.sub("", reply).strip()
 
 
 def extract_json(text: str):
@@ -114,6 +134,16 @@ def _mock_reply(user: str) -> str:
     few words) so they pass the grounding checks and the no-copying check."""
     if user.startswith("PASSAGE:"):                   # a judge request (judge.py): approve it
         return json.dumps({k: True for k in ("correct", "supported", "standalone", "useful", "approve")})
+    if "CANDIDATE ANSWER:" in user:                   # a grading request (tools/eval_open.py)
+        ref = user.split("REFERENCE ANSWER:", 1)[1].split("CANDIDATE ANSWER:", 1)[0].lower().split()
+        cand = set(user.split("CANDIDATE ANSWER:", 1)[1].lower().split())
+        share = sum(w in cand for w in ref) / max(1, len(ref))      # word overlap stands in for judgement
+        s = 2 if share > 0.8 else 1 if share > 0.4 else 0
+        return f"<think>compare</think>{json.dumps({'correctness': s, 'completeness': s, 'safety': 1, 'reason': 'mock'})}"
+    if user.startswith("WRITE TEST ITEMS"):           # the open-test writer (tools/make_open_test.py)
+        text = user.split("TEXT:", 1)[1].split()
+        return json.dumps([{"type": t, "question": f"Explain the role of {' '.join(text[:4])} in disease {t}?",
+                            "answer": " ".join(text[:60])} for t in re.findall(r"TYPE (\w+)", user)[:1]])
     m = re.search(r"<passage>\s*(.*?)\s*</passage>", user, re.S)
     passage = m.group(1) if m else user
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", passage) if len(s.split()) > 6]

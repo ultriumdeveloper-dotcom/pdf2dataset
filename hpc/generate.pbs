@@ -4,6 +4,8 @@
 # Submit one job per shard, e.g. 4 shards on 4 separate 1-GPU jobs:
 #   for i in 0 1 2 3; do qsub -v AGENT=pathology,SHARD=$i,NSHARD=4 hpc/generate.pbs; done
 # Then check the pairs with a different model: hpc/validate.pbs (this job only writes them).
+# The writer is a profile in configs/llm/ (LLM=..., default qwen3_32b_local, the model the IIT
+# Delhi Data List names). LLM=qwen3_8_27b_local is ready once the Data List allows it.
 #
 # Fair use: standard queue (cost factor 1x, `high` is 2.5x), 1 GPU per job, a walltime
 # limit, and the model server stops when the job ends.
@@ -16,22 +18,14 @@
 set -euo pipefail
 [ "${JUDGE:-0}" = 0 ] || { echo "JUDGE=1 is gone: the writer no longer checks itself. Run hpc/validate.pbs next."; exit 1; }
 : "${AGENT:?set AGENT}"; : "${SHARD:=0}"; : "${NSHARD:=1}"
-: "${MODEL:=$HOME/flash/models/Qwen3-32B}"; : "${SERVED:=Qwen/Qwen3-32B}"
+: "${LLM:=qwen3_32b_local}"      # the pair WRITER (a profile in configs/llm/)
 : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
-: "${VLLM_ENV:=$HOME/flash/vllm-env}"; : "${PORT:=$((30000 + SHARD))}"
+: "${PORT:=$((30000 + SHARD))}"
 : "${MAX_PASSAGES:=0}"   # >0 caps passages per source (sources can override; 0 = no cap)
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 nvidia-smi -L
-source "$VLLM_ENV/bin/activate"
-vllm serve "$MODEL" --served-model-name "$SERVED" --port "$PORT" --max-model-len 8192 \
-     --gpu-memory-utilization 0.92 > "gen_${AGENT}_${SHARD}.vllm.log" 2>&1 &
-SERVER=$!
-trap 'kill $SERVER 2>/dev/null || true' EXIT
-until curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
-  kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "gen_${AGENT}_${SHARD}.vllm.log"; exit 1; }
-  sleep 10
-done
-echo "=== $(date +%T) server ready"
+source "$P2D/hpc/serve.sh"
+serve_profile "$LLM" "$PORT" "$HOME/flash/joblogs/gen_${AGENT}_${SHARD}.vllm.log"
 cd "$P2D"
 # Settings go in a real file: a <(...) pipe can be read only once, so later sources lost them.
 EXTRA="$HOME/flash/joblogs/gen_${AGENT}_${SHARD}.extra.yaml"
@@ -44,7 +38,7 @@ run_slices() {   # $1 = stage
   local pids=() k
   for k in $(seq 0 $((SUB - 1))); do
     python -m pdf2dataset batch --agent "$AGENT" --stages "$1" --shard "$((SHARD * SUB + k))/$NS" \
-           --llm qwen3_32b_local --out-root "$OUT_ROOT" --keep-going --extra-config "$EXTRA" \
+           --llm "$LLM" --out-root "$OUT_ROOT" --keep-going --extra-config "$EXTRA" \
            > "$HOME/flash/joblogs/${1}_${AGENT}_${SHARD}_${k}.log" 2>&1 &
     pids+=($!)
   done

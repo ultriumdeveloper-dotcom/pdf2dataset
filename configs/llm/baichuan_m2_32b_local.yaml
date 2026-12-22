@@ -17,3 +17,7 @@ llm:
   extra_body:
     chat_template_kwargs:
       thinking_mode: "on"
+serve:                                   # read by hpc/serve.sh
+  model_dir: ~/flash/models/Baichuan-M2-32B
+  vllm_args: --max-model-len 8192 --reasoning-parser qwen3
+  env: ~/flash/vllm-env

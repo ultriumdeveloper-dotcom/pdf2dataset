@@ -1,0 +1,20 @@
+# OLMo-3.1-32B-Think (Ai2, Apache 2.0, Dec 2025): second independent JUDGE of the open-answer
+# test, next to Baichuan-M2-32B. It is a fully open model from a family unrelated to Qwen,
+# Baichuan, Mistral/BioMistral and gpt-oss, so its mistakes are unlikely to match the other
+# judge's. It is weaker in medicine than Baichuan: the grading sanity probe and the agreement
+# score (tools/open_results.py) show whether it can be trusted on a given test.
+# One 80 GB GPU. Needs a vLLM with the Olmo3 architecture (check on first use).
+# Download: bash hpc/hf_download.sh allenai/Olmo-3.1-32B-Think ~/flash/models/Olmo-3.1-32B-Think
+llm:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:30000/v1
+  model: allenai/Olmo-3.1-32B-Think
+  api_key: ""
+  temperature: 0
+  max_tokens: 6000               # it thinks before the verdict (<think>...</think> is stripped)
+  timeout_s: 1200
+  max_retries: 4
+serve:
+  model_dir: ~/flash/models/Olmo-3.1-32B-Think
+  vllm_args: --max-model-len 16384
+  env: ~/flash/vllm-judge-env
