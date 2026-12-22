@@ -73,9 +73,14 @@ split:
   seed: 20261210           # fixed, so the same input always gives the same split
   # A TRAINING pair is removed if its question or answer is this similar to any test pair
   # (0-1, word overlap weighted by rarity; lower = stricter). Exact repeats always go.
+  # The same check (pdf2dataset/overlap.py) runs again on the final training mix against every
+  # test: the open-answer test and the exam benchmarks (toolkit remote/mix.py).
   overlap:
     question_similarity: 0.7
     answer_similarity: 0.8
+    min_answer_words: 5      # shorter answers ("Answer: B. Hyperkalemia") are not compared
+    semantic_model: ""       # optional: folder of an embedding model to also catch paraphrases
+    semantic_similarity: 0.9
 
 # Keys whose lists are ADDED to (not replaced) when a later file sets them.
 append:

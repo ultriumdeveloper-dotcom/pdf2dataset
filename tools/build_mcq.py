@@ -7,8 +7,12 @@ Each record: system / instruction (question + options A-D) / response ("Answer: 
 plus the bank's short explanation when it has one). The prompt is the same one
 tools/baseline_mcq.py scores with, so the model practises the exact test format.
 
-Any question whose normalised text also appears in an --exclude file (the scored dev set)
-is dropped, so the model never studies a test question.
+Every test file given with --exclude (MedMCQA dev, MedQA test, PubMedQA test, ...) is kept out:
+  1. any bank question whose normalised text appears in a test file is dropped (whole bank, fast);
+  2. the questions picked are then compared with every test item by pdf2dataset/overlap.py
+     (similar wording, same question with the options shuffled, ...): matches are dropped too.
+So the model never studies a test question, even a reworded one. The dropped rows are listed
+in <out>.removed.jsonl (it quotes test questions: keep it with the tests).
 """
 from __future__ import annotations
 
@@ -16,8 +20,13 @@ import argparse
 import json
 import random
 import re
+import sys
+from pathlib import Path
 
 import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pdf2dataset.overlap import load_test, remove_overlap_all  # noqa: E402
 
 SYSTEM = "Answer the medical multiple-choice question with the letter of the best option."
 
@@ -41,11 +50,8 @@ def main() -> None:
     a = ap.parse_args()
 
     df = pd.read_parquet(a.train) if a.train.endswith(".parquet") else pd.read_json(a.train, lines=True)
-    banned = set()
-    for f in a.exclude:
-        for line in open(f, encoding="utf-8"):
-            if line.strip():
-                banned.add(norm(json.loads(line)["question"]))
+    tests = {Path(f).stem: load_test(f) for f in a.exclude}
+    banned = {norm(r["question"]) for rows in tests.values() for r in rows}
 
     zero_based = df["cop"].min() == 0               # HF copy numbers answers 0-3, the GitHub release 1-4
     rows, dropped = [], 0
@@ -73,21 +79,29 @@ def main() -> None:
         keep += rnd.sample(rest, min(a.other, len(rest)))
     rnd.shuffle(keep)
 
+    records = []
+    for r, k in keep:
+        opts = [r["opa"], r["opb"], r["opc"], r["opd"]]
+        L = "ABCD"[k]
+        resp = f"Answer: {L}. {opts[k]}"
+        exp = " ".join(str(r.get("exp") or "").split()[: a.max_exp_words])
+        if exp:
+            resp += f"\nExplanation: {exp}"
+        records.append({
+            "system": SYSTEM, "id": str(r.get("id", "")),
+            "instruction": f"{r['question']}\n" + "\n".join(f"{x}. {o}" for x, o in zip("ABCD", opts)),
+            "response": resp, "type": "mcq", "source": a.source_id, "rights": "open",
+            "subject": r.get("subject_name", ""),
+        })
+    records, removed, summary = remove_overlap_all(records, tests) if tests else (records, [], {})
     with open(a.out, "w", encoding="utf-8") as f:
-        for r, k in keep:
-            opts = [r["opa"], r["opb"], r["opc"], r["opd"]]
-            L = "ABCD"[k]
-            resp = f"Answer: {L}. {opts[k]}"
-            exp = " ".join(str(r.get("exp") or "").split()[: a.max_exp_words])
-            if exp:
-                resp += f"\nExplanation: {exp}"
-            f.write(json.dumps({
-                "system": SYSTEM,
-                "instruction": f"{r['question']}\n" + "\n".join(f"{x}. {o}" for x, o in zip("ABCD", opts)),
-                "response": resp, "type": "mcq", "source": a.source_id, "rights": "open",
-                "subject": r.get("subject_name", ""),
-            }, ensure_ascii=False) + "\n")
-    print(json.dumps({"written": len(keep), "dropped_as_test_overlap": dropped,
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    with open(a.out + ".removed.jsonl", "w", encoding="utf-8") as f:
+        for rec in removed:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    print(json.dumps({"written": len(records), "dropped_as_test_overlap": dropped,
+                      "dropped_as_similar_to_test": len(removed), "by_test": summary.get("removed_by_test", {}),
                       "subjects": a.subjects, "keywords": a.keywords, "other": a.other, "out": a.out}))
 
 
