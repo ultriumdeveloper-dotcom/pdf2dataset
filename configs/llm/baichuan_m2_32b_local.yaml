@@ -1,0 +1,19 @@
+# Baichuan-M2-32B (Apache 2.0): a medical reasoning model used to CHECK the pairs another
+# model wrote:  --judge-llm baichuan_m2_32b_local   (M2 is only published as 32B.)
+# It is built on Qwen2.5-32B, so it is a different model from Qwen3-32B but a related one.
+#
+# Start it with (hpc/validate.pbs does this):
+#   vllm serve ~/flash/models/Baichuan-M2-32B --served-model-name baichuan-inc/Baichuan-M2-32B \
+#        --port 30000 --max-model-len 8192 --reasoning-parser qwen3
+llm:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:30000/v1
+  model: baichuan-inc/Baichuan-M2-32B
+  api_key: ""
+  temperature: 0
+  max_tokens: 4096               # it reasons before the verdict; too few tokens would cut the verdict off
+  timeout_s: 1200
+  max_retries: 4
+  extra_body:
+    chat_template_kwargs:
+      thinking_mode: "on"

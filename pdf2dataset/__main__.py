@@ -5,7 +5,8 @@ One PDF (all five stages):
 
 One stage at a time (e.g. after editing the prompt, redo only the later stages):
     python -m pdf2dataset generate --source robbins_review_4e --llm qwen3_32b_local
-    python -m pdf2dataset validate --source robbins_review_4e --llm qwen3_32b_local
+    python -m pdf2dataset validate --source robbins_review_4e --llm qwen3_32b_local \\
+        --judge-llm baichuan_m2_32b_local          # a different model checks the pairs
     python -m pdf2dataset split    --source robbins_review_4e --llm qwen3_32b_local
 
 Every PDF of one agent, or of every agent, then one combined dataset per agent:
@@ -38,6 +39,8 @@ from .chunk import chunk
 from .common import CONFIG_DIR, _read_yaml, build_config, log, read_jsonl, setup_logging, sha256_file, write_jsonl
 from .extract import extract
 from .generate import generate
+from .judge import judge
+from .overlap import remove_overlap
 from .split import split
 from .validate import validate
 
@@ -46,13 +49,15 @@ STAGES = ["extract", "chunk", "generate", "validate", "split"]
 # Fixed file names inside each PDF's output folder. Each stage reads the previous
 # stage's file, so any stage can be re-run on its own.
 FILES = {"pages": "pages.jsonl", "passages": "passages.jsonl", "raw": "raw_pairs.jsonl",
+         "rules_ok": "pairs_rules_ok.jsonl",
          "pairs": "pairs.jsonl", "rejected": "rejected.jsonl", "train": "train.jsonl",
          "test": "test.jsonl", "manifest": "manifest.json", "summary": "stage_summaries.json"}
 
 
 def run_source(source: str, args, stages: list[str]) -> Path:
     """Run the given stages for one source profile. Returns its output folder."""
-    cfg = build_config(source, args.llm, args.agent, args.extra_config)
+    cfg = build_config(source, args.llm, args.agent, args.extra_config,
+                       args.judge_llm if args.judge_llm != "none" else None)
     if args.max_passages:
         cfg["generate"]["max_passages"] = args.max_passages
     out = Path(args.out_root) / cfg["agent_profile"] / cfg["doc_id"]
@@ -85,8 +90,22 @@ def run_source(source: str, args, stages: list[str]) -> Path:
         elif stage == "generate":
             summaries["generate"] = generate(f["passages"], f["raw"], cfg)
         elif stage == "validate":
-            summaries["validate"] = validate(f["raw"], f["passages"], f["pairs"], f["rejected"], cfg)
+            was = summaries.get("validate", {}).get("judge", {}).get("judge_model")
+            if was and not args.judge_llm:
+                raise SystemExit(f"{cfg['doc_id']}: these pairs were checked by {was}; validating without a judge "
+                                 "would undo that. Give --judge-llm again (verdicts are cached), "
+                                 "or --judge-llm none to drop the check")
+            if cfg.get("judge_llm"):
+                # Judged from a separate file, so pairs.jsonl never holds unjudged pairs.
+                rules = validate(f["raw"], f["passages"], f["rules_ok"], f["rejected"], cfg)
+                summaries["validate"] = {**rules, "judge": judge(f["rules_ok"], f["passages"], f["pairs"],
+                                                                 f["rejected"], cfg)}
+            else:
+                summaries["validate"] = validate(f["raw"], f["passages"], f["pairs"], f["rejected"], cfg)
         elif stage == "split":
+            want = cfg.get("judge_llm", {}).get("model")
+            if want and any((p.get("judge") or {}).get("model") != want for p in read_jsonl(f["pairs"])):
+                raise SystemExit(f"{cfg['doc_id']}: pairs.jsonl was not checked by {want}; run validate first")
             if f["test"].exists():
                 f["test"].chmod(0o644)                   # unlock only to rewrite it
             summaries["split"] = split(f["pairs"], f["train"], f["test"], f["manifest"], cfg, summaries)
@@ -100,21 +119,28 @@ def locked_dir(out_root: str, agent: str) -> Path:
     return Path(out_root) / "_locked_test" / agent
 
 
-def combine(agent_dir: Path) -> None:
+def combine(agent_dir: Path, overlap: dict | None = None) -> None:
     """Join every source's train/test of one agent into combined/{train,test}.jsonl.
-    Each source was already split by passage, so the combined sets never overlap."""
+    Each source was split on its own, so a training pair of one source can still ask the same
+    as a test pair of another: those training pairs are removed here."""
     srcs = sorted(d for d in agent_dir.iterdir() if d.is_dir() and d.name != "combined" and (d / "train.jsonl").exists())
     if not srcs:
         return
     locked = locked_dir(str(agent_dir.parent), agent_dir.name)
     paths = {"train": agent_dir / "combined" / "train.jsonl", "test": locked / "combined" / "test.jsonl"}
-    index = {}
-    for part, dest in paths.items():
+    rows, index = {}, {}
+    for part in paths:
         files = [d / "train.jsonl" if part == "train" else locked / d.name / "test.jsonl" for d in srcs]
+        rows[part] = [r for p in files if p.exists() for r in read_jsonl(p)]
+    rows["train"], removed = remove_overlap(rows["train"], rows["test"], overlap)
+    for part, dest in paths.items():
         if dest.exists():
             dest.chmod(0o644)
-        n = write_jsonl(dest, (r for p in files if p.exists() for r in read_jsonl(p)))
+        n = write_jsonl(dest, rows[part])
         index[part] = {"pairs": n, "path": str(dest), "sha256": sha256_file(dest)}
+    # The report quotes test questions, so it is kept beside the locked test.
+    write_jsonl(paths["test"].with_name("removed_from_train.jsonl"), removed)
+    index["train"]["removed_as_test_overlap"] = len(removed)
     paths["test"].chmod(0o444)
     out = agent_dir / "combined"
     index["sources"] = [d.name for d in srcs]
@@ -133,6 +159,8 @@ def main() -> None:
     ap.add_argument("--source", help="source profile name in configs/sources/ (or a path)")
     ap.add_argument("--llm", default="qwen3_32b_local",
                     help="LLM profile in configs/llm/ (default qwen3_32b_local, as the IIT Data List names)")
+    ap.add_argument("--judge-llm", help="validate: LLM profile that checks the pairs; use a different model from "
+                                        "--llm (e.g. baichuan_m2_32b_local). Default: rule checks only")
     ap.add_argument("--agent", help="run: override the source's agent. batch: only this agent's sources")
     ap.add_argument("--out-root", default="datasets", help="root output folder (default ./datasets)")
     ap.add_argument("--extra-config", nargs="*", default=[], help="more YAML files merged last")
@@ -198,8 +226,11 @@ def main() -> None:
             log.error("FAILED %s: %s", p.stem, e)
             failed.append(p.stem)
     if "split" in stages and not a.shard:
+        overlap = _read_yaml(CONFIG_DIR / "defaults.yaml")["split"]["overlap"]
+        for x in a.extra_config:
+            overlap.update((_read_yaml(x).get("split") or {}).get("overlap") or {})
         for d in sorted(agents):
-            combine(d)
+            combine(d, overlap)
     log.info("batch done: %d sources, %d failed %s", len(sources), len(failed), failed or "")
 
 

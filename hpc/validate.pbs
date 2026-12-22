@@ -1,0 +1,50 @@
+#!/bin/bash
+# Validate one shard for ANY agent: rule checks, then the accuracy check by a judge model that
+# did NOT write the pairs. Separate from generate.pbs because one 80 GB GPU cannot hold both
+# 32B models. Run it after generation, with the same NSHARD:
+#   G=$(qsub -v AGENT=nephrology,SHARD=0,NSHARD=1 hpc/generate.pbs)
+#   qsub -W depend=afterok:$G -v AGENT=nephrology,SHARD=0,NSHARD=1 hpc/validate.pbs
+# Then, on the login node (no GPU):
+#   python -m pdf2dataset batch --agent nephrology --stages split --judge-llm baichuan_m2_32b_local
+# If it hits the walltime, submit it again: finished verdicts are cached.
+#PBS -N validate
+#PBS -q standard
+#PBS -P ultrium.spons
+#PBS -l select=1:ncpus=8:ngpus=1:mem=120gb
+#PBS -l walltime=10:00:00
+#PBS -j oe
+set -euo pipefail
+: "${AGENT:?set AGENT}"; : "${SHARD:=0}"; : "${NSHARD:=1}"
+: "${LLM:=qwen3_32b_local}"                     # the profile that wrote the pairs
+: "${JUDGE_LLM:=baichuan_m2_32b_local}"         # the profile that checks them
+: "${MODEL:=$HOME/flash/models/Baichuan-M2-32B}"; : "${SERVED:=baichuan-inc/Baichuan-M2-32B}"
+: "${SERVE_ARGS:=--reasoning-parser qwen3}"     # extra vLLM options for this judge
+: "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
+: "${VLLM_ENV:=$HOME/flash/vllm-env}"; : "${PORT:=$((30200 + SHARD))}"
+: "${SUB:=12}"                                  # sources judged side by side
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
+nvidia-smi -L
+source "$VLLM_ENV/bin/activate"
+vllm serve "$MODEL" --served-model-name "$SERVED" --port "$PORT" --max-model-len 8192 \
+     --gpu-memory-utilization 0.92 $SERVE_ARGS > "validate_${AGENT}_${SHARD}.vllm.log" 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null || true' EXIT
+until curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
+  kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "validate_${AGENT}_${SHARD}.vllm.log"; exit 1; }
+  sleep 10
+done
+echo "=== $(date +%T) judge server ready"
+cd "$P2D"
+LOGS="$HOME/flash/joblogs"; mkdir -p "$LOGS"
+EXTRA="$LOGS/validate_${AGENT}_${SHARD}.extra.yaml"
+printf 'judge_llm:\n  base_url: http://127.0.0.1:%s/v1\nvalidate:\n  judge_concurrency: 4\n' "$PORT" > "$EXTRA"
+pids=()
+for k in $(seq 0 $((SUB - 1))); do
+  python -m pdf2dataset batch --agent "$AGENT" --stages validate --shard "$((SHARD * SUB + k))/$((NSHARD * SUB))" \
+         --llm "$LLM" --judge-llm "$JUDGE_LLM" --out-root "$OUT_ROOT" --keep-going --extra-config "$EXTRA" \
+         > "$LOGS/validate_${AGENT}_${SHARD}_${k}.log" 2>&1 &
+  pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p" || true; done
+grep -h "batch done\|FAILED" "$LOGS/validate_${AGENT}_${SHARD}_"*.log || true
+echo "=== $(date +%T) VALIDATE_SHARD_DONE"

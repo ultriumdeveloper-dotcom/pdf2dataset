@@ -7,7 +7,7 @@
 For each article it takes up to two text windows (skipping the abstract's study details where it
 can), asks the model for questions a specialist should be able to answer from general knowledge
 (not about the article itself), with full reference answers. Every item then goes through the same
-two-pass check as the training pairs (tools/judge_pairs.py); only items both passes approve are kept.
+two-pass check as the training pairs (pdf2dataset/judge.py); only items both passes approve are kept.
 """
 from __future__ import annotations
 
@@ -15,12 +15,14 @@ import argparse
 import json
 import random
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 
-from judge_pairs import PASSES, verdict
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pdf2dataset.judge import PASSES, verdict  # noqa: E402
 
 TYPES = {
     "explanation": "what a concept, condition or finding is or means",

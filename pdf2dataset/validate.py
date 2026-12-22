@@ -13,6 +13,8 @@ reason is written to rejected.jsonl so a reviewer can see what was removed and w
   banned      none of the configured banned phrases (e.g. dosing or prescribing language)
   duplicate   not an exact or near duplicate of an earlier question (word shingles)
 
+With --judge-llm, a second model then checks the accuracy of what is left (judge.py).
+
 These checks catch mechanical faults. They do not replace clinician review of a sample.
 """
 from __future__ import annotations

@@ -135,13 +135,15 @@ def _resolve(kind: str, name_or_path: str) -> Path:
 
 
 def build_config(source: str, llm: str, agent: str | None = None,
-                 extra: list[str] | None = None) -> dict[str, Any]:
+                 extra: list[str] | None = None, judge_llm: str | None = None) -> dict[str, Any]:
     """Build one run's config from the four layers (see module docstring).
 
     source : name in configs/sources/ or path to a source YAML (gives the PDF and agent)
     llm    : name in configs/llm/ or path (qwen3_32b_local, grok1_local, xai_api, mock, ...)
     agent  : override the agent named inside the source file (rarely needed)
     extra  : more YAML files to merge last (e.g. a one-off experiment)
+    judge_llm : name in configs/llm/ or path: the model that checks the pairs. Its settings go
+                under cfg["judge_llm"], so an extra file can override them separately
     """
     src = _read_yaml(_resolve("sources", source))
     agent = agent or src.get("agent")
@@ -150,13 +152,18 @@ def build_config(source: str, llm: str, agent: str | None = None,
     layers = [CONFIG_DIR / "defaults.yaml", _resolve("llm", llm), _resolve("agents", agent)]
     layers += [Path(x) for x in (extra or [])]
 
-    cfg: dict = {}
+    judge_path = _resolve("llm", judge_llm) if judge_llm else None
+    cfg: dict = {"judge_llm": _read_yaml(judge_path)["llm"]} if judge_path else {}
     append = set(_read_yaml(layers[0]).get("append", []))
     for layer in layers:
         cfg = deep_merge(cfg, _read_yaml(layer), append)
     cfg = deep_merge(cfg, src, append)
     cfg["agent_profile"] = agent
     cfg["config_layers"] = [str(x) for x in layers] + [str(_resolve("sources", source))]
+    if judge_path:
+        cfg["config_layers"].append(str(judge_path))
+    else:
+        cfg.pop("judge_llm", None)              # an extra file alone does not switch the judge on
     cfg = _expand_env(cfg)
     check_config(cfg)
     return cfg
@@ -201,7 +208,7 @@ def licence_problems(cfg: dict) -> list[str]:
                 out.append(f"source.{k} is blank: an override must say who approved it, when and why")
     else:
         out.append("source.rights must be 'open', 'permission' or 'override' (Blueprint 10.1)")
-    if rights in ("permission", "override") and (cfg.get("llm") or {}).get("hosted"):
+    if rights in ("permission", "override") and any((cfg.get(k) or {}).get("hosted") for k in ("llm", "judge_llm")):
         out.append("a hosted LLM may not see licensed book text (IIT Delhi Data List): use a local model")
     if not str(s.get("sha256") or "").strip():
         out.append("source.sha256 is blank: record the file's checksum in the approved data list first")
@@ -216,8 +223,9 @@ def check_config(cfg: dict) -> None:
     problems += licence_problems(cfg)
     if not _get(cfg, "generate.pair_types"):
         problems.append("generate.pair_types is empty in the agent profile")
-    key = str(_get(cfg, "llm.api_key") or "")
-    if key.startswith("${"):
-        problems.append(f"llm.api_key: environment variable {key} is not set")
+    for block in ("llm", "judge_llm"):
+        key = str(_get(cfg, f"{block}.api_key") or "")
+        if key.startswith("${"):
+            problems.append(f"{block}.api_key: environment variable {key} is not set")
     if problems:
         raise SystemExit("config problems:\n  - " + "\n  - ".join(problems))

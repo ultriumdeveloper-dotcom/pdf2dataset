@@ -3,7 +3,7 @@
 # and runs `pdf2dataset batch --stages generate --shard $SHARD/$NSHARD` against it.
 # Submit one job per shard, e.g. 4 shards on 4 separate 1-GPU jobs:
 #   for i in 0 1 2 3; do qsub -v AGENT=pathology,SHARD=$i,NSHARD=4 hpc/generate.pbs; done
-# Then, on the login node (no GPU): python -m pdf2dataset batch --agent pathology --keep-going
+# Then check the pairs with a different model: hpc/validate.pbs (this job only writes them).
 #
 # Fair use: standard queue (cost factor 1x, `high` is 2.5x), 1 GPU per job, a walltime
 # limit, and the model server stops when the job ends.
@@ -14,6 +14,7 @@
 #PBS -l walltime=05:00:00
 #PBS -j oe
 set -euo pipefail
+[ "${JUDGE:-0}" = 0 ] || { echo "JUDGE=1 is gone: the writer no longer checks itself. Run hpc/validate.pbs next."; exit 1; }
 : "${AGENT:?set AGENT}"; : "${SHARD:=0}"; : "${NSHARD:=1}"
 : "${MODEL:=$HOME/flash/models/Qwen3-32B}"; : "${SERVED:=Qwen/Qwen3-32B}"
 : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
@@ -52,17 +53,4 @@ run_slices() {   # $1 = stage
 }
 echo "=== $(date +%T) generate ($SUB slices)"
 run_slices generate
-if [ "${JUDGE:-0}" = 1 ]; then
-  # Same shard, same server: rule checks, then the two-pass accuracy check by the model.
-  echo "=== $(date +%T) validate"
-  run_slices validate
-  DOCS=""
-  for k in $(seq 0 $((SUB - 1))); do
-    DOCS="$DOCS $(python -m pdf2dataset batch --agent "$AGENT" --shard "$((SHARD * SUB + k))/$NS" \
-         --llm qwen3_32b_local --out-root "$OUT_ROOT" --list-sources 2>/dev/null)"
-  done
-  echo "=== $(date +%T) judge"
-  python "$P2D/tools/judge_pairs.py" --agent "$AGENT" --out-root "$OUT_ROOT" \
-         --base-url "http://127.0.0.1:$PORT/v1" --model "$SERVED" --only $DOCS
-fi
 echo "=== $(date +%T) SHARD_DONE"

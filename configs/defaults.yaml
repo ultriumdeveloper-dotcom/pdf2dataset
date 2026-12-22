@@ -53,6 +53,7 @@ validate:
   question_words: [5, 250]
   answer_words: [5, 400]
   min_answer_overlap: 0.5          # share of the answer's content words found in the passage
+  judge_concurrency: 8             # parallel requests to the judge model (--judge-llm)
   near_duplicate_jaccard: 0.8      # 0-1; higher = only reject very close duplicates
   # Blueprint 10.4.3: teach the fact, not the source's wording. An answer that repeats
   # this many consecutive words of the passage is rejected (0 turns the check off).
@@ -70,6 +71,11 @@ validate:
 split:
   test_fraction: 0.05      # share of PASSAGES held out (all their pairs go with them)
   seed: 20261210           # fixed, so the same input always gives the same split
+  # A TRAINING pair is removed if its question or answer is this similar to any test pair
+  # (0-1, word overlap weighted by rarity; lower = stricter). Exact repeats always go.
+  overlap:
+    question_similarity: 0.7
+    answer_similarity: 0.8
 
 # Keys whose lists are ADDED to (not replaced) when a later file sets them.
 append:

@@ -112,6 +112,8 @@ def extract_json(text: str):
 def _mock_reply(user: str) -> str:
     """Return pairs built from passage sentences, lightly reworded (a filler word every
     few words) so they pass the grounding checks and the no-copying check."""
+    if user.startswith("PASSAGE:"):                   # a judge request (judge.py): approve it
+        return json.dumps({k: True for k in ("correct", "supported", "standalone", "useful", "approve")})
     m = re.search(r"<passage>\s*(.*?)\s*</passage>", user, re.S)
     passage = m.group(1) if m else user
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", passage) if len(s.split()) > 6]
@@ -132,15 +134,15 @@ def _reword(sentence: str, every: int = 6) -> str:
 class _HFBatcher:
     """Loads one local model and serves chat() calls from many threads by running them
     through the GPU in batches (much faster than one prompt at a time)."""
-    _inst = None
+    _insts: dict = {}               # one per model: the writer and the judge may both be local
     _lock = __import__("threading").Lock()
 
     @classmethod
     def get(cls, cfg: "LLMConfig") -> "_HFBatcher":
         with cls._lock:
-            if cls._inst is None:
-                cls._inst = cls(cfg)
-            return cls._inst
+            if cfg.model not in cls._insts:
+                cls._insts[cfg.model] = cls(cfg)
+            return cls._insts[cfg.model]
 
     def __init__(self, cfg: "LLMConfig"):
         import queue, threading, os

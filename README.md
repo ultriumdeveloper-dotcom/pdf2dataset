@@ -6,6 +6,7 @@ Turns the PDFs for **every Ultrium agent** (textbooks, guidelines, scanned docum
 |---|---|---|
 | Reads scanned pages | [Unlimited-OCR 2](https://github.com/baidu/Unlimited-OCR) (Baidu) | MIT (code and weights) |
 | Writes the Q&A pairs | [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) on Pragya (the model the IIT Delhi Data List names); Grok-1 or any OpenAI-style server also works | Apache 2.0 |
+| Checks the Q&A pairs | [Baichuan-M2-32B](https://huggingface.co/baichuan-inc/Baichuan-M2-32B), chosen with `--judge-llm`; any other profile in `configs/llm/` also works | Apache 2.0 |
 | Finds open-licence text | Europe PMC (PubMed Central open-access subset), CC BY and CC0 only | per article |
 
 **Rules built in** (Build Blueprint 10.1–10.4 and the IIT Delhi Data List):
@@ -103,7 +104,8 @@ Three parts of the repo are used:
   - a banned phrase (prescribing, a diagnosis told to a patient, dose schedules except in the Medication and Drug Interactions agents);
   - an answer that repeats 12 or more consecutive words of the passage (`max_copied_words`);
   - a duplicate, a missing field or a wrong length.
-- **Split:** the test file goes to `datasets/_locked_test/<agent>/...` (read-only); give training jobs only `datasets/<agent>/`. Done **by passage**, so the test set never asks about text the model trained on. It is stratified by chapter and uses a fixed seed. `manifest.json` stores the PDF fingerprint, every count, the config used (without keys) and the fingerprints of the train and test files.
+- **Validate, second check (`--judge-llm <profile>`):** a second model reads each pair that passed the rules, twice, with two different prompts. Both must accept it. Use a different model from the one that wrote the pairs, because a model tends to approve its own mistakes. Verdicts are cached per judge model. Without `--judge-llm`, only the rules above run.
+- **Split:** the test file goes to `datasets/_locked_test/<agent>/...` (read-only); give training jobs only `datasets/<agent>/`. Done **by passage**, so the test set never asks about text the model trained on. Training pairs that ask the same thing as a test pair are then removed, within each source and again across all sources of the agent (`split.overlap` in `configs/defaults.yaml`; the removed pairs are listed in `removed_from_train.jsonl` beside the locked test). The check compares words, not meaning, so a paraphrase with few shared words can still get through. It is stratified by chapter and uses a fixed seed. `manifest.json` stores the PDF fingerprint, every count, the config used (without keys) and the fingerprints of the train and test files.
 - **Review:** these checks catch mechanical faults. A clinician still reviews a sample, as the plan requires.
 
 ---
@@ -124,6 +126,14 @@ python -m pdf2dataset collect --agent pathology --max 1000 \
 
 # 2. local Qwen3-32B on Pragya (start the server first, section 4a), all sources of one agent
 python -m pdf2dataset batch --agent pathology --keep-going
+
+# 2'. the same, with the pairs checked by a different model. One GPU holds one 32B model, so
+#     generate first, then stop Qwen, start Baichuan-M2 and run the last two stages
+python -m pdf2dataset batch --agent pathology --stages extract,chunk,generate
+python -m pdf2dataset batch --agent pathology --stages validate,split --judge-llm baichuan_m2_32b_local
+
+# check any other training file against any test file (mixed files, the open-answer test)
+python -m pdf2dataset.overlap --train train.jsonl --test open_test.jsonl --out train_clean.jsonl
 
 # 2a. hosted Grok API (open sources only, and only with written approval): set the key in the shell, never in a file
 #     PowerShell: $env:XAI_API_KEY = "<key>"      bash: export XAI_API_KEY=<key>
@@ -189,7 +199,8 @@ downloaded once to `~/flash/models/` and reused by all agents.
 | Extract and chunk (login node) | `python -m pdf2dataset batch --agent <agent> --stages extract,chunk` | none |
 | Baseline score before training | `qsub -v SUBJECT=<MedMCQA subject>,OUT=... hpc/baseline.pbs` | 1 |
 | Generate pairs, N shards in parallel | `for i in 0 1 2 3; do qsub -v AGENT=<agent>,SHARD=$i,NSHARD=4 hpc/generate.pbs; done` | 1 each |
-| Finish: validate, split, lock test, combine (login node) | `python -m pdf2dataset batch --agent <agent> --keep-going` | none |
+| Check the pairs with a different model (same `NSHARD` as above; download `baichuan-inc/Baichuan-M2-32B` first) | `for i in 0 1 2 3; do qsub -v AGENT=<agent>,SHARD=$i,NSHARD=4 hpc/validate.pbs; done` | 1 each |
+| Finish: split, remove test overlap, lock test, combine (login node) | `python -m pdf2dataset batch --agent <agent> --stages split --judge-llm baichuan_m2_32b_local --keep-going` | none |
 | Train | `qsub -v AGENT=<agent>,TIER=P1,RUN=v1 hpc/train.pbs` | 4 |
 | Score the adapter | `qsub -v SUBJECT=...,ADAPTER=~/flash/adapters/<agent>_v1/final,OUT=... hpc/baseline.pbs` | 1 |
 
@@ -228,10 +239,12 @@ pdf2dataset/
   chunk.py      stage 2
   generate.py   stage 3 (resumable, parallel)
   llm.py        any-LLM client + offline mock
-  validate.py   stage 4
+  validate.py   stage 4, rule checks
+  judge.py      stage 4, accuracy check by a second model
   split.py      stage 5 + manifest
+  overlap.py    removes training pairs that match a test pair
 tools/
   baseline_mcq.py   base-model (or adapter) score on MedMCQA
   train_lora.py     LoRA training for any agent, 1 or many GPUs (torchrun)
-hpc/              Pragya job scripts: hf_download.sh, generate.pbs, train.pbs, baseline.pbs
+hpc/              Pragya job scripts: hf_download.sh, generate.pbs, validate.pbs, train.pbs, baseline.pbs
 ```
