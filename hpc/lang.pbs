@@ -1,0 +1,63 @@
+#!/bin/bash
+# Language work for one agent (1 GPU):
+#   MODE=hinglish_pairs : Qwen3-32B rewrites ~15% of the agent's training pairs into Hinglish (checked by rule)
+#   MODE=hinglish_tests : Hinglish versions of the agent's HELD-OUT exam subsets and open test (drafts for annotators)
+#   MODE=gates          : IndicTrans2 gate run for the languages in LANGS (needs ~/flash/lang-env and the models)
+#   qsub -v MODE=hinglish_pairs,AGENT=cardiology hpc/lang.pbs
+#   qsub -v MODE=gates,AGENT=cardiology,LANGS="hi" hpc/lang.pbs
+#PBS -N lang
+#PBS -q standard
+#PBS -P ultrium.spons
+#PBS -l select=1:ncpus=8:ngpus=1:mem=120gb
+#PBS -l walltime=04:00:00
+#PBS -j oe
+set -euo pipefail
+: "${MODE:?set MODE}"; : "${AGENT:?set AGENT}"
+: "${P2D:=$HOME/flash/pdf2dataset}"; : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${SHARE:=0.15}"
+: "${LOCKED:=$OUT_ROOT/_locked_test/$AGENT}"; : "${LANG_DIR:=$HOME/flash/eval/lang}"
+: "${EN_INDIC:=$HOME/flash/models/indictrans2-en-indic-dist-200M}"; : "${INDIC_EN:=$HOME/flash/models/indictrans2-indic-en-dist-200M}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
+mkdir -p "$LANG_DIR"
+
+start_qwen() {
+  source "$HOME/flash/vllm-env/bin/activate"
+  vllm serve "$HOME/flash/models/Qwen3-32B" --served-model-name Qwen/Qwen3-32B --port 30100 \
+       --max-model-len 8192 --gpu-memory-utilization 0.92 > "$LANG_DIR/${AGENT}_${MODE}.vllm.log" 2>&1 &
+  SERVER=$!
+  trap 'kill $SERVER 2>/dev/null || true' EXIT
+  until curl -sf http://127.0.0.1:30100/v1/models >/dev/null; do
+    kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "$LANG_DIR/${AGENT}_${MODE}.vllm.log"; exit 1; }
+    sleep 10
+  done
+}
+
+case "$MODE" in
+  hinglish_pairs)
+    start_qwen
+    python "$P2D/tools/make_hinglish.py" --train "$OUT_ROOT/$AGENT/combined/train.jsonl" \
+           --out "$OUT_ROOT/$AGENT/_hinglish/hinglish_pairs.jsonl" --share "$SHARE" ${MAX:+--max "$MAX"} ;;
+  hinglish_tests)
+    start_qwen
+    EV="$HOME/flash/eval/$AGENT"; [ -d "$HOME/flash/eval/quick3" ] && [ ! -f "$EV/medqa_test_${AGENT}.json" ] && EV="$HOME/flash/eval/quick3"
+    for f in "$EV"/medqa_test_*"$AGENT"*.json "$EV"/medmcqa_dev_*"$AGENT"*.json; do
+      [ -f "$f" ] || continue
+      case "$f" in *hinglish*) continue;; esac
+      python "$P2D/tools/eval_hinglish.py" mcq --in "$f" --out "${f%.json}_hinglish.json"
+    done
+    if [ -f "$LOCKED/open_test.jsonl" ]; then
+      python "$P2D/tools/eval_hinglish.py" open --in "$LOCKED/open_test.jsonl" --out "$LOCKED/open_test_hinglish.jsonl"
+    fi ;;
+  gates)
+    : "${LANGS:=hi}"
+    module load conda-2025/pytorch-gpu-2.9.1/py3.14
+    source "$HOME/flash/lang-env/bin/activate"
+    SET="$LANG_DIR/clinical_set.jsonl"
+    if [ ! -f "$SET" ]; then
+      python "$P2D/tools/eval_lang.py" build-set --from "$OUT_ROOT"/_locked_test/*/combined/test.jsonl --out "$SET"
+    fi
+    for L in $LANGS; do
+      python "$P2D/tools/eval_lang.py" run --set "$SET" --lang "$L" --models "$EN_INDIC" "$INDIC_EN" \
+             ${FLORES:+--flores-dir "$FLORES"} ${REFS:+--refs "$REFS"} --out "$LANG_DIR/report_$L.json"
+    done ;;
+esac
+echo "=== $(date +%T) LANG_${MODE}_DONE"

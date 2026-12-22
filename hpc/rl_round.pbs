@@ -1,0 +1,59 @@
+#!/bin/bash
+# One round of the preference / RL loop for one agent, in two jobs (1 GPU each):
+#   C=$(qsub -v MODE=collect,AGENT=cardiology,ADAPTER=$HOME/flash/adapters/cardiology_v1/final,ROUND=r1 hpc/rl_round.pbs)
+#   qsub -W depend=afterok:$C -v MODE=train,AGENT=cardiology,ADAPTER=...,ROUND=r1 hpc/rl_round.pbs
+# collect: pick prompts from TRAINING material -> the agent writes K answers each (vLLM + LoRA)
+#          -> Qwen3-32B grades open answers -> rule rewards -> preference pairs
+# train  : DPO from the current adapter -> ~/flash/adapters/${AGENT}_${ROUND}/final
+# Then score the new adapter like any other and run tools/gate.py: it is promoted only if no suite regresses.
+#PBS -N rl_round
+#PBS -q standard
+#PBS -P ultrium.spons
+#PBS -l select=1:ncpus=8:ngpus=1:mem=120gb
+#PBS -l walltime=04:00:00
+#PBS -j oe
+set -euo pipefail
+: "${MODE:?set MODE (collect|train)}"; : "${AGENT:?set AGENT}"; : "${ADAPTER:?set ADAPTER}"; : "${ROUND:?set ROUND}"
+: "${P2D:=$HOME/flash/pdf2dataset}"; : "${OUT_ROOT:=$HOME/flash/datasets}"
+: "${K:=4}"; : "${N_MCQ:=800}"; : "${N_OPEN:=800}"; : "${N_HINGLISH:=300}"; : "${LORA_RANK:=32}"
+: "${BETA:=0.1}"; : "${LR:=5e-6}"; : "${EPOCHS:=1}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
+DIR="$OUT_ROOT/$AGENT/_rl/$ROUND"; mkdir -p "$DIR"
+
+serve() {   # serve <port> <log> <vllm args...>
+  local port=$1 log=$2; shift 2
+  vllm serve "$@" --port "$port" > "$log" 2>&1 &
+  SERVER=$!
+  until curl -sf "http://127.0.0.1:$port/v1/models" >/dev/null; do
+    kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "$log"; exit 1; }
+    sleep 10
+  done
+  echo "=== $(date +%T) server ready on $port"
+}
+
+case "$MODE" in
+  collect)
+    source "$HOME/flash/vllm-env/bin/activate"
+    cd "$P2D/tools"
+    python rl_collect.py items --agent "$AGENT" --out-root "$OUT_ROOT" --out "$DIR/items.jsonl" \
+           --n-mcq "$N_MCQ" --n-open "$N_OPEN" --n-hinglish "$N_HINGLISH"
+    serve 30200 "$DIR/agent.vllm.log" "$HOME/flash/models/BioMistral-7B" --served-model-name base \
+          --enable-lora --lora-modules agent="$ADAPTER" --max-lora-rank "$LORA_RANK" \
+          --max-model-len 4096 --gpu-memory-utilization 0.85
+    python rl_collect.py sample --items "$DIR/items.jsonl" --base-url http://127.0.0.1:30200/v1 --model agent \
+           --k "$K" --out "$DIR/candidates.jsonl"
+    kill $SERVER; wait $SERVER 2>/dev/null || true; sleep 5
+    serve 30100 "$DIR/judge.vllm.log" "$HOME/flash/models/Qwen3-32B" --served-model-name Qwen/Qwen3-32B \
+          --max-model-len 8192 --gpu-memory-utilization 0.92
+    trap 'kill $SERVER 2>/dev/null || true' EXIT
+    python rl_collect.py judge --candidates "$DIR/candidates.jsonl" --base-url http://127.0.0.1:30100/v1 \
+           --out "$DIR/scored.jsonl"
+    python build_pref_pairs.py --scored "$DIR/scored.jsonl" --out "$DIR/pairs.jsonl" \
+           ${CLINICIAN:+--clinician "$CLINICIAN"} ;;
+  train)
+    module load conda-2025/pytorch-gpu-2.9.1/py3.14
+    source "$HOME/flash/biomistral-env/bin/activate"
+    python "$P2D/tools/train_dpo.py" --adapter "$ADAPTER" --pairs "$DIR/pairs.jsonl" \
+           --out "$HOME/flash/adapters/${AGENT}_${ROUND}" --beta "$BETA" --lr "$LR" --epochs "$EPOCHS" ;;
+esac
+echo "=== $(date +%T) RL_${MODE}_DONE"
