@@ -1,56 +1,67 @@
-"""Build an open-answer test from held-out articles (never used in training), with a local model.
+"""Build the open-answer test from held-out articles (never used in training), in three steps.
 
-    python tools/make_open_test.py --articles <dir of .txt> --out open_test.jsonl \
-        --base-url http://127.0.0.1:30000/v1 --model Qwen/Qwen3-32B --per-article 2 \
-        --system "<the agent's system prompt>"
+Who does what (independent models, each from a different family):
+  write     the TEST WRITER (default gpt-oss-120b) writes questions + reference answers.
+            It must not be the model that wrote the training pairs (Qwen), or the agent would be
+            tested in the style it was trained on.
+  check     EACH judge (default Baichuan-M2-32B, then OLMo-3.1-32B-Think) runs the same two-pass
+            check as the training pairs (pdf2dataset/judge.py), in its own GPU job. A judge may not
+            be the writer.
+  finalize  only items that EVERY judge approved are kept. The test is written read-only, with a
+            manifest (sha256, writer, judges, counts). No GPU.
 
-For each article it takes up to two text windows (skipping the abstract's study details where it
-can), asks the model for questions a specialist should be able to answer from general knowledge
-(not about the article itself), with full reference answers. Every item then goes through the same
-two-pass check as the training pairs (pdf2dataset/judge.py); only items both passes approve are kept.
+    python tools/make_open_test.py write --agent cardiology --articles <dir of .txt> --work <dir> \\
+        --writer gpt_oss_120b_local --base-url http://127.0.0.1:30100/v1 [--per-article 2]
+    python tools/make_open_test.py check --work <dir> --judge baichuan_m2_32b_local --base-url ...
+    python tools/make_open_test.py check --work <dir> --judge olmo3_1_32b_think_local --base-url ...
+    python tools/make_open_test.py finalize --work <dir> --out open_test.jsonl \\
+        --judges baichuan_m2_32b_local olmo3_1_32b_think_local
+
+The domain, the question types and the system prompt come from the agent profile
+(configs/agents/<agent>.yaml), so every agent gets questions about its own field.
+
+For each article it takes up to --per-article text windows (skipping most of the abstract), and
+asks for one question a specialist should answer from general knowledge (not about the article).
+Writer replies and judge verdicts are cached in --work, so a job stopped by its time limit
+continues where it was. Nothing fails silently: every window the writer could not answer, and
+every item a judge could not judge, is counted in the summary; a missing verdict stops finalize.
 """
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
 import json
+import os
 import random
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import requests
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pdf2dataset.judge import PASSES, verdict  # noqa: E402
+from pdf2dataset.common import _read_yaml, read_jsonl, sha256_text, write_jsonl  # noqa: E402
+from pdf2dataset.judge import refuse_same_model, verdict, verdicts  # noqa: E402
+from pdf2dataset.llm import LLMClient, LLMConfig, extract_json  # noqa: E402
 
-TYPES = {
-    "explanation": "what a concept, condition or finding is or means",
-    "mechanism": "how or why a kidney disease process or physiological change happens",
-    "clinical_vignette": "a short realistic patient case (age, history, key findings and lab values) asking "
-                         "what is most likely going on and why",
-    "lab_interpretation": "a set of lab values (creatinine, eGFR, urine findings, electrolytes, blood gas or "
-                          "proteinuria) asking what they indicate",
-    "comparison": "how two related conditions, findings or mechanisms differ",
-}
-
-WRITER = ("You write exam questions for nephrology trainees. From the text below, write {n} questions of these "
-          "types: {types}. Each question must test established nephrology knowledge that a specialist would "
-          "know without the text. It must stand alone: never mention the text, the study, the article, its "
-          "authors, its patients or its statistics. Write a complete, accurate reference answer (60-200 words) "
-          "for each. Never give a treatment, drug dose or diagnosis addressed to a patient. Reply with JSON "
-          "only: [{{\"type\": \"...\", \"question\": \"...\", \"answer\": \"...\"}}].\n\nTEXT:\n{text}")
-
+ROOT = Path(__file__).resolve().parent.parent
+# Pair types that make good open questions (verdict/abstain items test a format, not knowledge).
+SKIP_TYPES = {"verdict", "abstain"}
+WRITER = ("WRITE TEST ITEMS\nYou write exam questions for {domain} trainees. From the text below, write ONE "
+          "question of this type: TYPE {t} ({how}). The question must test established {domain} knowledge "
+          "that a specialist would know without the text. It must stand alone: never mention the text, the "
+          "study, the article, its authors, its patients or its statistics. Write a complete, accurate "
+          "reference answer (60-200 words). Never give a treatment, drug dose or diagnosis addressed to a "
+          "patient. Reply with JSON only: [{{\"type\": \"{t}\", \"question\": \"...\", \"answer\": \"...\"}}]."
+          "\n\nTEXT:\n{text}")
 BAN = re.compile(r"\b(the|this) (passage|text|study|article|paper|review|authors?|trial|cohort)\b", re.I)
 
 
-def chat(base_url, model, system, user, max_tokens):
-    r = requests.post(f"{base_url}/chat/completions", timeout=600, json={
-        "model": model, "temperature": 0.3, "max_tokens": max_tokens,
-        "messages": ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}],
-        "chat_template_kwargs": {"enable_thinking": False}})
-    r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"]
+def profile(name: str, base_url: str | None) -> LLMConfig:
+    cfg = _read_yaml(ROOT / "configs" / "llm" / f"{name}.yaml")["llm"]
+    if base_url:
+        cfg["base_url"] = base_url
+    return LLMConfig.from_dict(cfg)
 
 
 def windows(text: str, n: int, size: int = 700) -> list[str]:
@@ -63,70 +74,147 @@ def windows(text: str, n: int, size: int = 700) -> list[str]:
     return [" ".join(body[i:i + size]) for i in range(0, len(body) - size + 1, step)][:n]
 
 
+def write(a) -> None:
+    agent = _read_yaml(ROOT / "configs" / "agents" / f"{a.agent}.yaml")
+    domain = agent["generate"].get("domain", a.agent.replace("_", " "))
+    types = {k: v for k, v in agent["generate"]["pair_types"].items() if k not in SKIP_TYPES}
+    banned_q = [re.compile(p, re.I) for p in agent.get("validate", {}).get("banned_question_patterns", [])]
+    system = agent["output"]["system_prompt"]
+    llm = profile(a.writer, a.base_url)
+    if a.train_writer and llm.model == profile(a.train_writer, None).model:
+        raise SystemExit(f"the test writer {llm.model} also wrote the training pairs: choose another model")
+    client = LLMClient(llm)
+
+    work = Path(a.work).expanduser()
+    work.mkdir(parents=True, exist_ok=True)
+    rnd = random.Random(a.seed)
+    jobs = []
+    for f in sorted(Path(a.articles).expanduser().glob("*.txt")):
+        for k, w in enumerate(windows(f.read_text(encoding="utf-8", errors="ignore"), a.per_article)):
+            jobs.append((f.stem, k, w, rnd.choice(sorted(types))))
+
+    cache_path = work / "write_cache.jsonl"
+    cache = {c["key"]: c for c in read_jsonl(cache_path)} if cache_path.exists() else {}
+
+    def ask(job):
+        art, k, text, t = job
+        user = WRITER.format(domain=domain, t=t, how=types[t], text=text)
+        key = sha256_text("\0".join((llm.model, user)))
+        if key not in cache or not cache[key]["ok"]:
+            entry = {"key": key, "id": f"{art}-{k}", "ok": False, "reply": "", "error": ""}
+            for _ in range(2):                              # the client already retries network errors
+                try:
+                    entry["reply"] = client.chat("", user)
+                    extract_json(entry["reply"])
+                    entry["ok"] = True
+                    break
+                except Exception as e:
+                    entry["error"] = str(e)[:200]
+            with open(cache_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            cache[key] = entry
+        return job, cache[key]
+
+    with ThreadPoolExecutor(a.concurrency) as ex:
+        done = list(ex.map(ask, jobs))
+
+    items, failed, dropped = [], 0, 0
+    for (art, k, text, t), entry in done:
+        if not entry["ok"]:
+            failed += 1
+            continue
+        got = extract_json(entry["reply"])
+        got = got if isinstance(got, list) else [got]
+        it = got[0] if got and isinstance(got[0], dict) else {}
+        q, ans = str(it.get("question", "")).strip(), str(it.get("answer", "")).strip()
+        if len(q.split()) < 5 or len(ans.split()) < 20 or BAN.search(q) or any(b.search(q) for b in banned_q):
+            dropped += 1
+            continue
+        items.append({"id": f"{art}-{k}", "article": art, "type": t, "instruction": q, "response": ans,
+                      "system": system, "context": text, "writer": llm.model})
+    write_jsonl(work / "candidates.jsonl", items)
+    summary = {"articles": len({j[0] for j in jobs}), "windows": len(jobs), "writer_failed": failed,
+               "dropped_by_rules": dropped, "candidates": len(items), "writer": llm.model}
+    (work / "write_summary.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary))
+    if failed > 0.05 * max(1, len(jobs)):
+        raise SystemExit(f"the writer failed on {failed} of {len(jobs)} windows: see write_cache.jsonl; "
+                         "re-run write (answered windows are cached)")
+
+
+def check(a) -> None:
+    work = Path(a.work).expanduser()
+    items = list(read_jsonl(work / "candidates.jsonl"))
+    llm = profile(a.judge, a.base_url)
+    refuse_same_model(llm.model, {it["writer"] for it in items}, "the test items")
+    slug = a.judge
+    vs = verdicts([{"pair_id": it["id"], "question": it["instruction"], "answer": it["response"],
+                    "context": it["context"]} for it in items],
+                  lambda it: it["context"], llm, work / f"check_cache_{slug}.jsonl", a.concurrency,
+                  label=f"check by {slug}")
+    approved = {i: all(verdict(p, v) for p, v in d.items()) for i, d in vs.items()}
+    out = {"judge": llm.model, "profile": slug, "checked": len(approved), "approved": sum(approved.values()),
+           "verdicts": {i: {"approved": ok, "passes": vs[i]} for i, ok in approved.items()}}
+    (work / f"check_{slug}.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    print(json.dumps({k: v for k, v in out.items() if k != "verdicts"}))
+
+
+def finalize(a) -> None:
+    work = Path(a.work).expanduser()
+    items = list(read_jsonl(work / "candidates.jsonl"))
+    checks = {}
+    for j in a.judges:
+        p = work / f"check_{j}.json"
+        if not p.exists():
+            raise SystemExit(f"no check by {j} yet ({p}): run the check step for every judge first")
+        checks[j] = json.loads(p.read_text())
+    missing = [(j, it["id"]) for j in a.judges for it in items if it["id"] not in checks[j]["verdicts"]]
+    if missing:
+        raise SystemExit(f"{len(missing)} items have no verdict (e.g. {missing[0]}): re-run that check")
+    kept = [it for it in items if all(checks[j]["verdicts"][it["id"]]["approved"] for j in a.judges)]
+    out = Path(a.out).expanduser()
+    if out.exists():
+        out.chmod(0o644)
+    write_jsonl(out, [{k: v for k, v in it.items() if k != "context"} for it in kept])
+    out.chmod(0o444)
+    sha = hashlib.sha256(out.read_bytes()).hexdigest()
+    by_type = {}
+    for it in kept:
+        by_type[it["type"]] = by_type.get(it["type"], 0) + 1
+    manifest = {"test": str(out), "sha256": sha, "items": len(kept), "candidates": len(items),
+                "writer": items[0]["writer"] if items else "", "judges": {j: checks[j]["judge"] for j in a.judges},
+                "approved_by_judge": {j: checks[j]["approved"] for j in a.judges}, "by_type": by_type,
+                "write_summary": json.loads((work / "write_summary.json").read_text()),
+                "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    man = out.with_name(out.stem + ".manifest.json")
+    if man.exists():
+        man.chmod(0o644)
+    man.write_text(json.dumps(manifest, indent=2))
+    man.chmod(0o444)
+    print(json.dumps({k: v for k, v in manifest.items() if k != "write_summary"}))
+    if len(kept) < 100:
+        print(f"WARNING: only {len(kept)} items: differences of a few points will not be meaningful")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--articles", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--base-url", default="http://127.0.0.1:30000/v1")
-    ap.add_argument("--model", default="Qwen/Qwen3-32B")
-    ap.add_argument("--per-article", type=int, default=2)
-    ap.add_argument("--system", required=True, help="system prompt the agent is asked with")
-    ap.add_argument("--seed", type=int, default=0)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("write")
+    w.add_argument("--agent", required=True); w.add_argument("--articles", required=True)
+    w.add_argument("--work", required=True); w.add_argument("--writer", default="gpt_oss_120b_local")
+    w.add_argument("--train-writer", default="qwen3_32b_local", help="refused as test writer")
+    w.add_argument("--base-url"); w.add_argument("--per-article", type=int, default=2)
+    w.add_argument("--seed", type=int, default=0); w.add_argument("--concurrency", type=int, default=32)
+    c = sub.add_parser("check")
+    c.add_argument("--work", required=True); c.add_argument("--judge", required=True)
+    c.add_argument("--base-url"); c.add_argument("--concurrency", type=int, default=16)
+    f = sub.add_parser("finalize")
+    f.add_argument("--work", required=True); f.add_argument("--out", required=True)
+    f.add_argument("--judges", nargs="+", required=True)
     a = ap.parse_args()
-
-    rnd = random.Random(a.seed)
-    files = sorted(Path(a.articles).expanduser().glob("*.txt"))
-    jobs = []
-    for f in files:
-        for k, w in enumerate(windows(f.read_text(encoding="utf-8", errors="ignore"), a.per_article)):
-            jobs.append((f.stem, k, w, rnd.sample(sorted(TYPES), 1)[0]))
-
-    def write(job):
-        art, k, text, t = job
-        user = WRITER.format(n=1, types=f"{t} ({TYPES[t]})", text=text)
-        try:
-            reply = chat(a.base_url, a.model, "", user, 900)
-            m = re.search(r"\[.*\]", reply, re.S)
-            items = json.loads(m.group(0)) if m else []
-        except Exception:
-            items = []
-        out = []
-        for i, it in enumerate(items[:1]):
-            q, ans = str(it.get("question", "")).strip(), str(it.get("answer", "")).strip()
-            if len(q.split()) >= 5 and len(ans.split()) >= 20 and not BAN.search(q):
-                out.append({"id": f"{art}-{k}-{i}", "article": art, "type": it.get("type") or t,
-                            "instruction": q, "response": ans, "context": text})
-        return out
-
-    with ThreadPoolExecutor(32) as ex:
-        items = [x for r in ex.map(write, jobs) for x in r]
-
-    def check(it):
-        user = f"PASSAGE:\n{it['context']}\n\nQUESTION:\n{it['instruction']}\n\nANSWER:\n{it['response']}"
-        for p in PASSES:
-            try:
-                reply = chat(a.base_url, a.model, PASSES[p], user, 200)
-                v = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
-            except Exception:
-                return None
-            if not verdict(p, v):
-                return None
-        return it
-
-    with ThreadPoolExecutor(32) as ex:
-        kept = [x for x in ex.map(check, items) if x]
-
-    with open(Path(a.out).expanduser(), "w", encoding="utf-8") as f:
-        for it in kept:
-            it = {k: v for k, v in it.items() if k != "context"}
-            it["system"] = a.system
-            f.write(json.dumps(it, ensure_ascii=False) + "\n")
-    types = {}
-    for it in kept:
-        types[it["type"]] = types.get(it["type"], 0) + 1
-    print(json.dumps({"articles": len(files), "windows": len(jobs), "written": len(items),
-                      "kept_after_check": len(kept), "by_type": types, "out": a.out}))
+    {"write": write, "check": check, "finalize": finalize}[a.cmd](a)
 
 
 if __name__ == "__main__":
+    os.umask(0o077)                    # the work folder holds test material: private
     main()

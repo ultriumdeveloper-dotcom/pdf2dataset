@@ -83,7 +83,7 @@ def main() -> None:
     model.eval()
     ids = {L: tok.encode(" " + L, add_special_tokens=False)[-1] for L in "ABCDE"}
 
-    right, saved = 0, []
+    right, saved, per_q = 0, [], []
     with torch.no_grad():
         for i, it in enumerate(items, 1):
             letters = "ABCDE"[: len(it["options"])]
@@ -99,6 +99,7 @@ def main() -> None:
             scores = torch.log_softmax(logits[wid].float(), -1).tolist()
             pick = max(range(len(letters)), key=lambda k: scores[k])
             right += letters[pick] == it["gold"]
+            per_q.append(int(letters[pick] == it["gold"]))
             saved.append((scores, letters.index(it["gold"])))
             if i % 200 == 0:
                 print(f"{i}/{len(items)}  accuracy so far {right / i:.3f}", flush=True)
@@ -114,6 +115,9 @@ def main() -> None:
               "correct": right, "accuracy": round(right / len(items), 4), "chance": round(sum(1 / len(it["options"]) for it in items) / len(items), 3),
               "model": model_dir, "adapter": a.adapter,
               "benchmark_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+              # 1/0 per question, in file order: lets two models be compared question by question
+              # (McNemar test) and gives a confidence interval for the accuracy
+              "correct_per_question": per_q,
               "scored_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     Path(a.out).expanduser().parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).expanduser().write_text(json.dumps(result, indent=2))

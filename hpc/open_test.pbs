@@ -1,12 +1,27 @@
 #!/bin/bash
-# Open-answer test for one agent, in three steps (1 GPU each). Chain them with -W depend=afterok:
-#   W=$(qsub -v MODE=write,AGENT=nephrology hpc/open_test.pbs)
-#   A1=$(qsub -W depend=afterok:$W -v MODE=answer,AGENT=nephrology,TAG=base hpc/open_test.pbs)
-#   A2=$(qsub -W depend=afterok:$W -v MODE=answer,AGENT=nephrology,TAG=v1,ADAPTER=<dir>/final hpc/open_test.pbs)
-#   qsub -W depend=afterok:$A1:$A2 -v MODE=grade,AGENT=nephrology hpc/open_test.pbs
-# write : Qwen writes questions + reference answers from the held-out articles, two-pass checked
-# answer: BioMistral (optionally + adapter) answers every question in its own words
-# grade : Qwen grades every answers_*.jsonl against the reference answers
+# Open-answer tests for one agent. Each MODE is one 1-GPU job; chain them with -W depend=afterok:
+#
+#  building the open-answer test (once per agent, BEFORE training, so the training mix can be
+#  checked against it):
+#   W=$(qsub -v MODE=write,AGENT=nephrology hpc/open_test.pbs)                       # gpt-oss writes
+#   C1=$(qsub -W depend=afterok:$W -v MODE=check,AGENT=nephrology,JUDGE=baichuan_m2_32b_local hpc/open_test.pbs)
+#   C2=$(qsub -W depend=afterok:$W -v MODE=check,AGENT=nephrology,JUDGE=olmo3_1_32b_think_local hpc/open_test.pbs)
+#   then, no GPU: python tools/make_open_test.py finalize --work <LOCKED>/open_build --out <LOCKED>/open_test.jsonl \
+#                   --judges baichuan_m2_32b_local olmo3_1_32b_think_local
+#
+#  scoring a model (after training; any test: TEST_NAME=open | indomain | open_hinglish ...):
+#   A1=$(qsub -v MODE=answer,AGENT=nephrology,TAG=base hpc/open_test.pbs)
+#   A2=$(qsub -v MODE=answer,AGENT=nephrology,TAG=v1,ADAPTER=<dir>/final hpc/open_test.pbs)
+#   G1=$(qsub -W depend=afterok:$A1:$A2 -v MODE=grade,AGENT=nephrology,JUDGE=baichuan_m2_32b_local,TAGS=base:v1 hpc/open_test.pbs)
+#   G2=$(qsub -W depend=afterok:$A1:$A2 -v MODE=grade,AGENT=nephrology,JUDGE=olmo3_1_32b_think_local,TAGS=base:v1 hpc/open_test.pbs)
+#   then, no GPU: python tools/open_results.py --dir <EVAL>/grades/<test>_<sha8> --base base --tag v1 --judges ...
+#
+# write : the TEST WRITER (WRITER, default gpt-oss-120b) writes questions + references from the
+#         held-out articles; it must differ from the training writer
+# check : one JUDGE runs the two-pass check on every item (an item is kept only if every judge approves)
+# answer: BioMistral (+ ADAPTER) answers every question -> answers_<test>_<TAG>_<sha8>.jsonl. The test's
+#         sha256 is in the name, so answers made on an older version of a test are never reused.
+# grade : one JUDGE grades the answers of every tag in TAGS (colon-separated), blind and shuffled
 #PBS -N open_test
 #PBS -q standard
 #PBS -P ultrium.spons
@@ -14,48 +29,51 @@
 #PBS -l walltime=02:00:00
 #PBS -j oe
 set -euo pipefail
-: "${MODE:?set MODE (write|answer|grade)}"; : "${AGENT:?set AGENT}"
+: "${MODE:?set MODE (write|check|answer|grade)}"; : "${AGENT:?set AGENT}"
 : "${P2D:=$HOME/flash/pdf2dataset}"; : "${PORT:=30100}"
 : "${LOCKED:=$HOME/flash/datasets/_locked_test/$AGENT}"; : "${EVAL:=$HOME/flash/eval/$AGENT}"
-: "${BASE:=$HOME/flash/models/BioMistral-7B}"
+: "${BASE:=$HOME/flash/models/BioMistral-7B}"; : "${WRITER:=gpt_oss_120b_local}"
+: "${TEST_NAME:=open}"
+case "$TEST_NAME" in
+  open) : "${TEST_FILE:=$LOCKED/open_test.jsonl}" ;;
+  *)    : "${TEST_FILE:=$LOCKED/${TEST_NAME}_test.jsonl}" ;;
+esac
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
-mkdir -p "$EVAL"
-TEST="$LOCKED/open_test.jsonl"
-
-start_qwen() {
-  source "$HOME/flash/vllm-env/bin/activate"
-  vllm serve "$HOME/flash/models/Qwen3-32B" --served-model-name Qwen/Qwen3-32B --port "$PORT" \
-       --max-model-len 8192 --gpu-memory-utilization 0.92 > "$EVAL/open_${MODE}.vllm.log" 2>&1 &
-  SERVER=$!
-  trap 'kill $SERVER 2>/dev/null || true' EXIT
-  until curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; do
-    kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "$EVAL/open_${MODE}.vllm.log"; exit 1; }
-    sleep 10
-  done
-  echo "=== $(date +%T) server ready"
-}
+mkdir -p "$EVAL" "$HOME/flash/joblogs"
+LOGS="$HOME/flash/joblogs"; WORK="$LOCKED/open_build"
+source "$P2D/hpc/serve.sh"
+sha8() { sha256sum "$1" | cut -c1-8; }
 
 case "$MODE" in
   write)
-    start_qwen
-    SYSTEM=$(python -c "import yaml,sys; print(yaml.safe_load(open('$P2D/configs/agents/$AGENT.yaml'))['output']['system_prompt'])")
-    cd "$P2D/tools"
-    python make_open_test.py --articles "$LOCKED/heldout_articles" --out "$TEST" \
-           --base-url "http://127.0.0.1:$PORT/v1" --system "$SYSTEM"
-    chmod 444 "$TEST" ;;
+    serve_profile "$WRITER" "$PORT" "$LOGS/open_write_${AGENT}.vllm.log"
+    python "$P2D/tools/make_open_test.py" write --agent "$AGENT" --articles "$LOCKED/heldout_articles" \
+           --work "$WORK" --writer "$WRITER" --base-url "http://127.0.0.1:$PORT/v1" ;;
+  check)
+    : "${JUDGE:?set JUDGE (a judge profile)}"
+    serve_profile "$JUDGE" "$PORT" "$LOGS/open_check_${AGENT}_${JUDGE}.vllm.log"
+    python "$P2D/tools/make_open_test.py" check --work "$WORK" --judge "$JUDGE" --base-url "http://127.0.0.1:$PORT/v1" ;;
   answer)
     : "${TAG:?set TAG}"
+    [ -f "$TEST_FILE" ] || { echo "no test file $TEST_FILE"; exit 1; }
     module load conda-2025/pytorch-gpu-2.9.1/py3.14
     source "$HOME/flash/biomistral-env/bin/activate"
-    python "$P2D/tools/eval_open.py" answer --test "$TEST" --base "$BASE" ${ADAPTER:+--adapter "$ADAPTER"} \
-           --out "$EVAL/answers_${TAG}.jsonl" ;;
+    OUT="$EVAL/answers_${TEST_NAME}_${TAG}_$(sha8 "$TEST_FILE").jsonl"
+    if [ -s "$OUT" ]; then echo "already answered: $OUT"; else
+      python "$P2D/tools/eval_open.py" answer --test "$TEST_FILE" --base "$BASE" ${ADAPTER:+--adapter "$ADAPTER"} \
+             --out "$OUT.part" && mv "$OUT.part" "$OUT"
+    fi ;;
   grade)
-    start_qwen
-    for f in "$EVAL"/answers_*.jsonl; do
-      t=$(basename "$f" .jsonl); t=${t#answers_}
-      echo "=== grading $t"
-      python "$P2D/tools/eval_open.py" grade --answers "$f" --out "$EVAL/open_grade_${t}.json" \
-             --base-url "http://127.0.0.1:$PORT/v1"
-    done ;;
+    : "${JUDGE:?set JUDGE (a judge profile)}"; : "${TAGS:?set TAGS, e.g. base:v1}"
+    S=$(sha8 "$TEST_FILE"); FILES=(); NAMES=()
+    for t in ${TAGS//:/ }; do
+      f="$EVAL/answers_${TEST_NAME}_${t}_${S}.jsonl"
+      [ -s "$f" ] || { echo "no answers for $t on this version of the test: $f"; exit 1; }
+      FILES+=("$f"); NAMES+=("$t")
+    done
+    serve_profile "$JUDGE" "$PORT" "$LOGS/open_grade_${AGENT}_${JUDGE}.vllm.log"
+    python "$P2D/tools/eval_open.py" grade --judge "$JUDGE" --base-url "http://127.0.0.1:$PORT/v1" \
+           --answers "${FILES[@]}" --tag-of-file "${NAMES[@]}" --out-dir "$EVAL/grades/${TEST_NAME}_${S}" ;;
+  *) echo "unknown MODE $MODE"; exit 1 ;;
 esac
 echo "=== $(date +%T) OPEN_TEST_${MODE}_DONE"
