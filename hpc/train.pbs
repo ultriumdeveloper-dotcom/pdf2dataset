@@ -1,6 +1,11 @@
 #!/bin/bash
-# Train ANY agent's LoRA adapter on its combined dataset, on NGPU GPUs of one node.
-#   qsub -v AGENT=pathology,TIER=P1,RUN=v2 -l select=1:ncpus=16:ngpus=4:mem=200gb hpc/train.pbs
+# Train ANY agent's LoRA adapter on its training file, on NGPU GPUs of one node.
+#   qsub -v AGENT=pathology,TIER=P1,RUN=v2,TRAIN=<mix>_train.jsonl,VAL=<mix>_val.jsonl \
+#        -l select=1:ncpus=16:ngpus=4:mem=200gb hpc/train.pbs
+# VAL is the VALIDATION file: a small share of the training data set aside (the toolkit's
+# remote/mix.py makes it, grouped by passage). Its loss picks the best checkpoint. It is
+# required, and neither file may come from datasets/_locked_test: the locked test is only
+# for the final score, never for training or for choosing a checkpoint.
 # Fair use: standard queue, at most 4 GPUs, walltime limit, checkpoints kept to 2.
 #PBS -N train
 #PBS -q standard
@@ -10,13 +15,18 @@
 #PBS -j oe
 set -euo pipefail
 : "${AGENT:?set AGENT}"; : "${TIER:=P1}"; : "${RUN:=v1}"; : "${EPOCHS:=2}"
-: "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"; : "${LR:=2e-4}"
-: "${TRAIN:=$OUT_ROOT/$AGENT/combined/train.jsonl}"   # override to train on a mixed file
+: "${P2D:=$HOME/flash/pdf2dataset}"; : "${LR:=2e-4}"; : "${SEED:=20261210}"
+: "${TRAIN:?set TRAIN (the training file, e.g. the toolkit mix <name>_train.jsonl)}"
+: "${VAL:?set VAL (the validation file made with the training file; never the locked test)}"
+for f in "$TRAIN" "$VAL"; do
+  case "$(readlink -f "$f")" in
+    */_locked_test/*) echo "REFUSED: $f is in the locked test folder; it may not be used for training or checkpoint choice"; exit 1 ;;
+  esac
+done
 module load conda-2025/pytorch-gpu-2.9.1/py3.14
 source "$HOME/flash/biomistral-env/bin/activate"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 NGPU=$(nvidia-smi -L | wc -l); nvidia-smi -L
 python -m torch.distributed.run --nproc_per_node "$NGPU" "$P2D/tools/train_lora.py" \
-  --train "$TRAIN" \
-  --eval "$OUT_ROOT/_locked_test/$AGENT/combined/test.jsonl" \
+  --train "$TRAIN" --eval "$VAL" --seed "$SEED" \
   --out "$HOME/flash/adapters/${AGENT}_${RUN}" --tier "$TIER" --epochs "$EPOCHS" --lr "$LR"

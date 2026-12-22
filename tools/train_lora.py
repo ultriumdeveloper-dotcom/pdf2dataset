@@ -1,16 +1,21 @@
 """Train a LoRA adapter for ANY agent on a base model (default BioMistral-7B).
 
-Reads the train file pdf2dataset writes (records with system, instruction, response)
-and a held-out file for the eval loss. Settings follow Build Blueprint 3.3:
+Reads a training file (records with system, instruction, response) and a VALIDATION file
+for the eval loss. Settings follow Build Blueprint 3.3:
   - LoRA on all 7 projection modules; rank by priority tier:
       P1 -> r=32, alpha=64        P2 / P3 -> r=16, alpha=32
   - lr 2e-4 cosine, 3% warmup, max length 4096
-  - checkpoints scored on the held-out loss; the best one is saved as <out>/final
+  - checkpoints scored on the validation loss; the best one is saved as <out>/final
+
+The validation file is a small share of the TRAINING data set aside (the toolkit's
+remote/mix.py makes it, grouped by passage). It must never be the locked test: choosing a
+checkpoint by its score on the test would make the final test score look better than it is.
+Any file under datasets/_locked_test is refused.
 The model learns only the answer tokens (the prompt is masked out).
 
 One GPU:
-    python tools/train_lora.py --train datasets/pathology/combined/train.jsonl \
-        --eval datasets/_locked_test/pathology/combined/test.jsonl --out ~/flash/adapters/pathology_v2 --tier P1
+    python tools/train_lora.py --train datasets/pathology/_mcq/round1_mix_train.jsonl \
+        --eval datasets/pathology/_mcq/round1_mix_val.jsonl --out ~/flash/adapters/pathology_v2 --tier P1
 Several GPUs on one node (same command, run by torchrun; each GPU takes part of every batch):
     torchrun --nproc_per_node 4 tools/train_lora.py ...same arguments...
 
@@ -50,7 +55,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", default="~/flash/models/BioMistral-7B")
     ap.add_argument("--train", required=True)
-    ap.add_argument("--eval", required=True, help="held-out file (only its loss is used, never trained on)")
+    ap.add_argument("--eval", required=True, help="validation file: picks the checkpoint (never the locked test)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--tier", default="P1", choices=list(RANK))
     ap.add_argument("--epochs", type=float, default=3)
@@ -60,12 +65,17 @@ def main() -> None:
     ap.add_argument("--per-device", type=int, default=4)
     ap.add_argument("--eval-steps", type=int, default=50)
     ap.add_argument("--eval-limit", type=int, default=400, help="score the eval loss on at most this many pairs (speed)")
+    ap.add_argument("--seed", type=int, default=20261210)
     a = ap.parse_args()
+    for f in (a.train, a.eval):
+        if "_locked_test" in os.path.realpath(os.path.expanduser(f)).replace("\\", "/").split("/"):
+            raise SystemExit(f"REFUSED: {f} is in the locked test folder; it may not be used for training "
+                             "or for choosing a checkpoint")
 
     world = int(os.environ.get("WORLD_SIZE", "1"))
     local = int(os.environ.get("LOCAL_RANK", "0"))
     torch.cuda.set_device(local)
-    torch.manual_seed(20261210)
+    torch.manual_seed(a.seed)
     base, out = os.path.expanduser(a.base), os.path.expanduser(a.out)
     os.makedirs(out, exist_ok=True)
 
@@ -87,7 +97,7 @@ def main() -> None:
 
     train, held = load(a.train), load(a.eval, a.eval_limit)
     if local == 0:
-        print(f"train {len(train)}  eval {len(held)}  gpus {world}  tier {a.tier}", flush=True)
+        print(f"train {len(train)}  validation {len(held)}  gpus {world}  tier {a.tier}", flush=True)
 
     kw = dict(device_map={"": local}, use_kernels=False)
     try:
@@ -115,7 +125,7 @@ def main() -> None:
         gradient_accumulation_steps=accum, per_device_eval_batch_size=a.per_device, bf16=True,
         logging_steps=10, eval_strategy="steps", eval_steps=a.eval_steps, save_steps=a.eval_steps,
         save_total_limit=2, load_best_model_at_end=True, metric_for_best_model="eval_loss",
-        ddp_find_unused_parameters=False, seed=20261210, report_to=[])
+        ddp_find_unused_parameters=False, seed=a.seed, report_to=[])
     trainer = Trainer(model=model, args=args, train_dataset=train, eval_dataset=held,
                       data_collator=DataCollatorForSeq2Seq(tok, padding=True, label_pad_token_id=-100),
                       callbacks=[LossLog(os.path.join(out, "loss_log.jsonl"))])
@@ -123,7 +133,8 @@ def main() -> None:
     if trainer.is_world_process_zero():
         trainer.save_model(os.path.join(out, "final"))
         json.dump({"best_checkpoint": trainer.state.best_model_checkpoint, "best_eval_loss": trainer.state.best_metric,
-                   "mode": mode, "gpus": world, "rank": r, "alpha": alpha, "train_pairs": len(train)},
+                   "mode": mode, "gpus": world, "rank": r, "alpha": alpha, "train_pairs": len(train),
+                   "train_file": a.train, "validation_file": a.eval, "seed": a.seed},
                   open(os.path.join(out, "final", "train_summary.json"), "w"), indent=2)
         print("TRAINING_DONE", flush=True)
 
