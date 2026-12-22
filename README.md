@@ -7,6 +7,12 @@ Turns the PDFs for **every Ultrium agent** (textbooks, guidelines, scanned docum
 | Reads scanned pages | [Unlimited-OCR 2](https://github.com/baidu/Unlimited-OCR) (Baidu) | MIT (code and weights) |
 | Writes the Q&A pairs | [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) on Pragya (the model the IIT Delhi Data List names); Grok-1 or any OpenAI-style server also works | Apache 2.0 |
 | Checks the Q&A pairs | [Baichuan-M2-32B](https://huggingface.co/baichuan-inc/Baichuan-M2-32B), chosen with `--judge-llm`; any other profile in `configs/llm/` also works | Apache 2.0 |
+| Writes the open-answer TEST | [gpt-oss-120b](https://huggingface.co/openai/gpt-oss-120b) (OpenAI); a different family from the pair writer, so the agent is not tested in the style it was trained on | Apache 2.0 |
+| Checks and grades the test (two independent judges) | [Baichuan-M2-32B](https://huggingface.co/baichuan-inc/Baichuan-M2-32B) and [OLMo-3.1-32B-Think](https://huggingface.co/allenai/Olmo-3.1-32B-Think) (Ai2) | Apache 2.0 |
+| Ready, not yet the default | [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) as pair writer (`qwen3_8_27b_local`), once the Data List names it | Apache 2.0 |
+
+**Who may do what** (checked in code): a model never checks or grades its own writing; the test
+writer is never the pair writer; the test writer is never a test judge.
 | Finds open-licence text | Europe PMC (PubMed Central open-access subset), CC BY and CC0 only | per article |
 
 **Rules built in** (Build Blueprint 10.1–10.4 and the IIT Delhi Data List):
@@ -14,6 +20,8 @@ Turns the PDFs for **every Ultrium agent** (textbooks, guidelines, scanned docum
 - the file's SHA-256 must match the approved data list before it is read;
 - answers that copy the source's wording are rejected (teach the fact, not the text);
 - test sets are written read-only to a separate `_locked_test/` folder that training jobs are not given;
+- the locked test is never used to choose a checkpoint: training needs a VALIDATION file taken from the training data, and `hpc/train.pbs` and `tools/train_lora.py` refuse any file under `_locked_test/`;
+- training rows that ask the same thing as any test item (locked pairs, open-answer test, MedMCQA dev, MedQA, PubMedQA) are removed (`pdf2dataset/overlap.py`);
 - licensed books are refused if the chosen LLM is a hosted service.
 
 ---
@@ -31,7 +39,7 @@ configs/sources/<doc>.yaml       ONE PDF: path, licence, pages, clean-up   --sou
 
 | Folder | What is there now |
 |---|---|
-| `llm/` | `qwen3_32b_local` (default, Qwen3-32B on Pragya), `grok1_local` (Grok-1 on Pragya), `xai_api` (hosted Grok; open sources only, with written approval), `mock` (offline test) |
+| `llm/` | `qwen3_32b_local` (default pair writer, Qwen3-32B on Pragya), `qwen3_8_27b_local` (newer writer, not default yet), `baichuan_m2_32b_local` (pair checker and test judge), `gpt_oss_120b_local` (test writer), `olmo3_1_32b_think_local` (test judge), `grok1_local` (Grok-1 on Pragya), `xai_api` (hosted Grok; open sources only, with written approval), `mock` (offline test). Each local profile has a `serve:` block (weights folder, vLLM options, Python env) that `hpc/serve.sh` reads, so job scripts never hard-code a model |
 | `agents/` | One profile per Blueprint agent: pathology, diagnosis, symptoms, lab_results, medication, drug_interactions, chronic_disease, mental_health, nutrition, fitness, sleep, emergency_triage, wellness, and `_template` |
 | `sources/` | `robbins_review_4e` (Pathology; blocked until its permission letter is recorded), `_template`, and one file per article written by `collect` |
 
@@ -132,8 +140,9 @@ python -m pdf2dataset batch --agent pathology --keep-going
 python -m pdf2dataset batch --agent pathology --stages extract,chunk,generate
 python -m pdf2dataset batch --agent pathology --stages validate,split --judge-llm baichuan_m2_32b_local
 
-# check any other training file against any test file (mixed files, the open-answer test)
-python -m pdf2dataset.overlap --train train.jsonl --test open_test.jsonl --out train_clean.jsonl
+# check any training file against several test files at once (each named in the report)
+python -m pdf2dataset.overlap --train mix.jsonl --test open=open_test.jsonl medmcqa=dev.json \
+       --out mix_clean.jsonl --report removed.jsonl
 
 # 2a. hosted Grok API (open sources only, and only with written approval): set the key in the shell, never in a file
 #     PowerShell: $env:XAI_API_KEY = "<key>"      bash: export XAI_API_KEY=<key>
@@ -194,15 +203,25 @@ downloaded once to `~/flash/models/` and reused by all agents.
 
 | Step | Command | GPU |
 |---|---|---|
-| Download a model once (login node, proxy on) | `bash hpc/hf_download.sh Qwen/Qwen3-32B ~/flash/models/Qwen3-32B` | none |
+| Download a model once (login node, proxy on): Qwen3-32B, Baichuan-M2-32B, gpt-oss-120b, OLMo-3.1-32B-Think | `bash hpc/hf_download.sh Qwen/Qwen3-32B ~/flash/models/Qwen3-32B` (folders as in each profile's `serve.model_dir`) | none |
 | Collect open articles (login node, proxy on) | `python -m pdf2dataset collect --agent <agent> --query '...' --max 1000 --out-dir ~/flash/open_corpus/<agent>` | none |
 | Extract and chunk (login node) | `python -m pdf2dataset batch --agent <agent> --stages extract,chunk` | none |
 | Baseline score before training | `qsub -v SUBJECT=<MedMCQA subject>,OUT=... hpc/baseline.pbs` | 1 |
-| Generate pairs, N shards in parallel | `for i in 0 1 2 3; do qsub -v AGENT=<agent>,SHARD=$i,NSHARD=4 hpc/generate.pbs; done` | 1 each |
+| Generate pairs, N shards in parallel (writer: `LLM=`, default `qwen3_32b_local`) | `for i in 0 1 2 3; do qsub -v AGENT=<agent>,SHARD=$i,NSHARD=4 hpc/generate.pbs; done` | 1 each |
 | Check the pairs with a different model (same `NSHARD` as above; download `baichuan-inc/Baichuan-M2-32B` first) | `for i in 0 1 2 3; do qsub -v AGENT=<agent>,SHARD=$i,NSHARD=4 hpc/validate.pbs; done` | 1 each |
 | Finish: split, remove test overlap, lock test, combine (login node) | `python -m pdf2dataset batch --agent <agent> --stages split --judge-llm baichuan_m2_32b_local --keep-going` | none |
-| Train | `qsub -v AGENT=<agent>,TIER=P1,RUN=v1 hpc/train.pbs` | 4 |
-| Score the adapter | `qsub -v SUBJECT=...,ADAPTER=~/flash/adapters/<agent>_v1/final,OUT=... hpc/baseline.pbs` | 1 |
+| Write the open-answer test (gpt-oss), BEFORE training | `qsub -v MODE=write,AGENT=<agent> hpc/open_test.pbs` | 1 |
+| Check every test item, once per judge (both must approve) | `qsub -v MODE=check,AGENT=<agent>,JUDGE=baichuan_m2_32b_local hpc/open_test.pbs` (and `JUDGE=olmo3_1_32b_think_local`) | 1 each |
+| Keep only items both judges approved; lock the test (login node) | `python tools/make_open_test.py finalize --work <locked>/open_build --out <locked>/open_test.jsonl --judges baichuan_m2_32b_local olmo3_1_32b_think_local` | none |
+| Train (VAL = validation file made with the training file; the toolkit's `make_mix` makes both, after removing test overlap) | `qsub -v AGENT=<agent>,TIER=P1,RUN=v1,TRAIN=<mix>_train.jsonl,VAL=<mix>_val.jsonl hpc/train.pbs` | 4 |
+| Score the adapter on exam benchmarks | `qsub -v SUBJECT=...,ADAPTER=~/flash/adapters/<agent>_v1/final,OUT=... hpc/baseline.pbs` | 1 |
+| Answer an open test (base once, then each adapter; `TEST_NAME=open` or `indomain`) | `qsub -v MODE=answer,AGENT=<agent>,TAG=v1,ADAPTER=<dir>/final hpc/open_test.pbs` | 1 |
+| Grade the answers, once per judge, blind | `qsub -v MODE=grade,AGENT=<agent>,JUDGE=baichuan_m2_32b_local,TAGS=base:v1 hpc/open_test.pbs` (and the OLMo judge) | 1 each |
+| Combine the judges: scores, agreement, paired 95% CI (login node) | `python tools/open_results.py --dir ~/flash/eval/<agent>/grades/open_<sha8> --tag v1 --judges baichuan_m2_32b_local olmo3_1_32b_think_local` | none |
+
+**Models that need a newer vLLM** (gpt-oss-120b, OLMo 3) name `~/flash/vllm-judge-env` in their
+profile. Nothing is ever installed into `~/flash/vllm-env`; if its vLLM is already new enough, set
+`serve.env` in those profiles to it instead.
 
 **Sharing Pragya fairly:** only the `standard` queue (`high` costs 2.5x and takes priority from
 others), at most 4 GPUs at a time, a walltime on every job, model servers stopped when a job
@@ -242,9 +261,14 @@ pdf2dataset/
   validate.py   stage 4, rule checks
   judge.py      stage 4, accuracy check by a second model
   split.py      stage 5 + manifest
-  overlap.py    removes training pairs that match a test pair
+  overlap.py    removes training rows that match any test item (exact, word overlap, optional meaning)
 tools/
-  baseline_mcq.py   base-model (or adapter) score on MedMCQA
-  train_lora.py     LoRA training for any agent, 1 or many GPUs (torchrun)
-hpc/              Pragya job scripts: hf_download.sh, generate.pbs, validate.pbs, train.pbs, baseline.pbs
+  baseline_mcq.py   base-model (or adapter) score on MedMCQA / MedQA / PubMedQA, per question
+  build_mcq.py      exam-question training rows, with every test benchmark kept out
+  train_lora.py     LoRA training for any agent, 1 or many GPUs (torchrun); checkpoint by validation loss
+  make_open_test.py open-answer test: write (test writer), check (each judge), finalize (both approved)
+  eval_open.py      answer (BioMistral +- adapter) and grade (one judge, blind, with a sanity probe)
+  open_results.py   combines the judges: headline score, agreement, paired confidence interval
+hpc/              Pragya job scripts: serve.sh (starts any profile), hf_download.sh, generate.pbs,
+                  validate.pbs, open_test.pbs, train.pbs, baseline.pbs
 ```
