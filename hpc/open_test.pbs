@@ -18,6 +18,7 @@
 #
 # write : the TEST WRITER (WRITER, default gpt-oss-120b) writes questions + references from the
 #         held-out articles; it must differ from the training writer
+#         (TRAIN_WRITER, default qwen3_32b_local; the toolkit passes settings.TRAIN_WRITER)
 # check : one JUDGE runs the two-pass check on every item (an item is kept only if every judge approves)
 # answer: BioMistral (+ ADAPTER) answers every question -> answers_<test>_<TAG>_<sha8>.jsonl. The test's
 #         sha256 is in the name, so answers made on an older version of a test are never reused.
@@ -48,7 +49,8 @@ case "$MODE" in
   write)
     serve_profile "$WRITER" "$PORT" "$LOGS/open_write_${AGENT}.vllm.log"
     python "$P2D/tools/make_open_test.py" write --agent "$AGENT" --articles "$LOCKED/heldout_articles" \
-           --work "$WORK" --writer "$WRITER" --base-url "http://127.0.0.1:$PORT/v1" ;;
+           --work "$WORK" --writer "$WRITER" ${TRAIN_WRITER:+--train-writer "$TRAIN_WRITER"} \
+           --base-url "http://127.0.0.1:$PORT/v1" ;;
   check)
     : "${JUDGE:?set JUDGE (a judge profile)}"
     serve_profile "$JUDGE" "$PORT" "$LOGS/open_check_${AGENT}_${JUDGE}.vllm.log"
