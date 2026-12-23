@@ -39,7 +39,7 @@ from .chunk import chunk
 from .common import CONFIG_DIR, _read_yaml, build_config, log, read_jsonl, setup_logging, sha256_file, write_jsonl
 from .extract import extract
 from .generate import generate
-from .judge import judge
+from .judge import NotChecked, judge
 from .overlap import remove_overlap
 from .split import split
 from .validate import validate
@@ -104,8 +104,9 @@ def run_source(source: str, args, stages: list[str]) -> Path:
                 summaries["validate"] = validate(f["raw"], f["passages"], f["pairs"], f["rejected"], cfg)
         elif stage == "split":
             want = cfg.get("judge_llm", {}).get("model")
-            if want and any((p.get("judge") or {}).get("model") != want for p in read_jsonl(f["pairs"])):
-                raise SystemExit(f"{cfg['doc_id']}: pairs.jsonl was not checked by {want}; run validate first")
+            if want and f["raw"].exists() and (not f["pairs"].exists() or any(
+                    (p.get("judge") or {}).get("model") != want for p in read_jsonl(f["pairs"]))):
+                raise NotChecked(f"{cfg['doc_id']}: pairs.jsonl was not checked by {want}; run validate first")
             if f["test"].exists():
                 f["test"].chmod(0o644)                   # unlock only to rewrite it
             summaries["split"] = split(f["pairs"], f["train"], f["test"], f["manifest"], cfg, summaries)
@@ -215,7 +216,7 @@ def main() -> None:
         return
     stages = a.stages.split(",") if a.stages else STAGES
     agent_filter, a.agent = a.agent, None          # each source uses its own agent
-    failed, agents = [], set()
+    failed, unchecked, agents = [], [], set()
     for p in sources:
         try:
             out = run_source(str(p), a, stages)
@@ -225,13 +226,21 @@ def main() -> None:
                 raise
             log.error("FAILED %s: %s", p.stem, e)
             failed.append(p.stem)
-    if "split" in stages and not a.shard:
+            if isinstance(e, NotChecked):
+                unchecked.append(p.stem)
+    if "split" in stages and not a.shard and not unchecked:
         overlap = _read_yaml(CONFIG_DIR / "defaults.yaml")["split"]["overlap"]
         for x in a.extra_config:
             overlap.update((_read_yaml(x).get("split") or {}).get("overlap") or {})
         for d in sorted(agents):
             combine(d, overlap)
     log.info("batch done: %d sources, %d failed %s", len(sources), len(failed), failed or "")
+    if unchecked:
+        # Stop here, with an error status. Otherwise the next step would join these sources' OLD training files
+        # (made before this judge was used) with the new ones, and nobody would notice.
+        raise SystemExit(f"NOT_CHECKED: {len(unchecked)} of {len(sources)} sources have pairs the judge has not seen "
+                         f"(e.g. {unchecked[0]}). Nothing was combined. Run the pair check again (finished verdicts are "
+                         "cached), then repeat this step.")
 
 
 if __name__ == "__main__":
