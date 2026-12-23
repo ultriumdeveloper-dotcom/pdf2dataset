@@ -38,7 +38,8 @@ serve_profile() {   # serve_profile <profile> <port> <log>
   vllm serve "$dir" --served-model-name "$name" --port "$port" --gpu-memory-utilization 0.92 $args > "$log" 2>&1 &
   SERVER=$!
   trap 'kill $SERVER 2>/dev/null || true' EXIT
-  until curl -sf "http://127.0.0.1:$port/v1/models" >/dev/null; do
+  # Look for OUR model's name: if another job's server already has this port, ours has stopped with an error.
+  until curl -sf "http://127.0.0.1:$port/v1/models" | grep -qF "\"$name\""; do
     kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "$log"; exit 1; }
     sleep 10
   done

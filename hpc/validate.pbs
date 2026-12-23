@@ -19,7 +19,7 @@ set -euo pipefail
 : "${LLM:=qwen3_32b_local}"                     # the profile that wrote the pairs
 : "${JUDGE_LLM:=baichuan_m2_32b_local}"         # the profile that checks them
 : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
-: "${PORT:=$((30200 + SHARD))}"
+J=${PBS_JOBID:-$$}; : "${PORT:=$((20000 + ${J%%[!0-9]*} % 10000))}"   # one port per job: two jobs can share a machine
 : "${SUB:=12}"                                  # sources judged side by side
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 [ "$LLM" != "$JUDGE_LLM" ] || { echo "REFUSED: the judge ($JUDGE_LLM) may not be the model that wrote the pairs"; exit 1; }

@@ -31,7 +31,8 @@
 #PBS -j oe
 set -euo pipefail
 : "${MODE:?set MODE (write|check|answer|grade)}"; : "${AGENT:?set AGENT}"
-: "${P2D:=$HOME/flash/pdf2dataset}"; : "${PORT:=30100}"
+: "${P2D:=$HOME/flash/pdf2dataset}"
+J=${PBS_JOBID:-$$}; : "${PORT:=$((20000 + ${J%%[!0-9]*} % 10000))}"   # one port per job: two jobs can share a machine
 : "${LOCKED:=$HOME/flash/datasets/_locked_test/$AGENT}"; : "${EVAL:=$HOME/flash/eval/$AGENT}"
 : "${BASE:=$HOME/flash/models/BioMistral-7B}"; : "${WRITER:=gpt_oss_120b_local}"
 : "${TEST_NAME:=open}"
