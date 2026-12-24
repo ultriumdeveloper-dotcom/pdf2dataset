@@ -33,6 +33,18 @@ serve_profile() {   # serve_profile <profile> <port> <log>
   [ -d "$dir" ] || { echo "model $prof not downloaded: $dir is missing (toolkit models.download)"; exit 1; }
   [ -x "$env/bin/vllm" ] || { echo "no vLLM in $env (see README: a separate env for newer models)"; exit 1; }
   source "$env/bin/activate"
+  # Pragya's PBS gives the job its GPU as a UUID (CUDA_VISIBLE_DEVICES=GPU-...); vLLM 0.11 needs
+  # numbers ("invalid literal for int(): 'GPU-...'"). Map each UUID to the index nvidia-smi shows.
+  if [[ "${CUDA_VISIBLE_DEVICES:-}" == *GPU-* ]]; then
+    local ids="" u i
+    for u in ${CUDA_VISIBLE_DEVICES//,/ }; do
+      i=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader | awk -F', ' -v u="$u" '$2 == u {print $1}')
+      [ -n "$i" ] || { echo "cannot find GPU $u in nvidia-smi"; nvidia-smi -L; exit 1; }
+      ids+="${ids:+,}$i"
+    done
+    echo "=== CUDA_VISIBLE_DEVICES $CUDA_VISIBLE_DEVICES -> $ids"
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$ids
+  fi
   echo "=== $(date +%T) serving $prof ($name) from $dir on port $port: vllm $(vllm --version 2>/dev/null | tail -1)"
   # shellcheck disable=SC2086
   vllm serve "$dir" --served-model-name "$name" --port "$port" --gpu-memory-utilization 0.92 $args > "$log" 2>&1 &
