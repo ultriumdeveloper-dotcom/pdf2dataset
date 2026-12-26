@@ -60,6 +60,8 @@ def run_source(source: str, args, stages: list[str]) -> Path:
                        args.judge_llm if args.judge_llm != "none" else None)
     if args.max_passages:
         cfg["generate"]["max_passages"] = args.max_passages
+    v = cfg.setdefault("validate", {})
+    v["judge_concurrency"] = judge_requests(int(v.get("judge_concurrency", 8)), getattr(args, "pair_share", 1.0))
     out = Path(args.out_root) / cfg["agent_profile"] / cfg["doc_id"]
     out.mkdir(parents=True, exist_ok=True)
     f = {k: out / v for k, v in FILES.items()}
@@ -113,6 +115,16 @@ def run_source(source: str, args, stages: list[str]) -> Path:
             f["test"].chmod(0o444)                       # read-only
         f["summary"].write_text(json.dumps(summaries, indent=2))
     return out
+
+
+MOST_JUDGE_REQUESTS = 48     # what hpc/validate.pbs sends in all (12 slices x 4); more only wait in the server's queue
+
+
+def judge_requests(usual: int, share: float) -> int:
+    """How many pairs this slice has checked at once. share: its number of pairs against an average slice.
+    A long book is one slice of its own. With the usual 4 requests it keeps running for hours after the
+    articles are done, on a GPU that could check 30 pairs at once, and the job reaches its time limit."""
+    return max(usual, min(MOST_JUDGE_REQUESTS, round(usual * share)))
 
 
 def locked_dir(out_root: str, agent: str) -> Path:
@@ -199,9 +211,9 @@ def main() -> None:
         # Balance shards by passage count (biggest sources first, each to the lightest shard),
         # so one large book does not make one GPU job finish long after the others.
         i, n = (int(x) for x in a.shard.split("/"))
-        def size(p):
+        def size(p, file="passages"):
             src = _read_yaml(p)
-            f = Path(a.out_root) / (a.agent or src.get("agent", "")) / src.get("doc_id", p.stem) / FILES["passages"]
+            f = Path(a.out_root) / (a.agent or src.get("agent", "")) / src.get("doc_id", p.stem) / FILES[file]
             return sum(1 for _ in open(f, encoding="utf-8")) if f.exists() else 1
         load, mine = [0] * n, []
         for p in sorted(sources, key=lambda p: (-size(p), p.name)):
@@ -209,6 +221,8 @@ def main() -> None:
             load[k] += size(p)
             if k == i:
                 mine.append(p)
+        pairs = {p: size(p, "raw") for p in sources}
+        a.pair_share = sum(pairs[p] for p in mine) * n / max(1, sum(pairs.values()))     # 1.0 = an average slice
         sources = mine
         log.info("shard %d/%d: %d sources, %d passages (all shards: %s)", i, n, len(sources), load[i], load)
     if a.list_sources:
