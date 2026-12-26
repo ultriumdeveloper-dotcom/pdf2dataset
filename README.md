@@ -219,9 +219,8 @@ downloaded once to `~/flash/models/` and reused by all agents.
 | Grade the answers, once per judge, blind | `qsub -v MODE=grade,AGENT=<agent>,JUDGE=baichuan_m2_32b_local,TAGS=base:v1 hpc/open_test.pbs` (and the OLMo judge) | 1 each |
 | Combine the judges: scores, agreement, paired 95% CI (login node) | `python tools/open_results.py --dir ~/flash/eval/<agent>/grades/open_<sha8> --tag v1 --judges baichuan_m2_32b_local olmo3_1_32b_think_local` | none |
 
-**Models that need a newer vLLM** (gpt-oss-120b, OLMo 3) name `~/flash/vllm-judge-env` in their
-profile. Nothing is ever installed into `~/flash/vllm-env`; if its vLLM is already new enough, set
-`serve.env` in those profiles to it instead.
+**vLLM:** every model runs from `~/flash/vllm-env` (0.35.0 supports all of them). Nothing is ever installed into it;
+a model that needs a newer vLLM gets its own environment, named in `serve.env` of its profile.
 
 **Sharing Pragya fairly:** only the `standard` queue (`high` costs 2.5x and takes priority from
 others), at most 4 GPUs at a time, a walltime on every job, model servers stopped when a job

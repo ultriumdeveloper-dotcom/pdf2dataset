@@ -3,8 +3,9 @@
 # training writer (Qwen) and from both test judges (Baichuan-M2, OLMo-3.1), so neither the
 # base model nor the agent has seen its style, and no judge grades against its own answers.
 #   python tools/make_open_test.py write --writer gpt_oss_120b_local ...
-# One 80 GB GPU (MXFP4 weights, ~65 GB). Needs vLLM >= 0.10.2: if ~/flash/vllm-env is older, a
-# separate ~/flash/vllm-judge-env is used (never pip install into vllm-env).
+# One 80 GB GPU (MXFP4 weights, ~65 GB). Needs vLLM >= 0.10.2. ~/flash/vllm-env has 0.35.0, which lists
+# this model (looked up on Pragya, 23 Dec 2026), so no second environment is needed.
+# vLLM 0.11 also wants a vocabulary file from the internet; hpc/serve.sh makes it from the model folder instead.
 # Download: bash hpc/hf_download.sh openai/gpt-oss-120b ~/flash/models/gpt-oss-120b
 llm:
   provider: openai_compatible
@@ -20,4 +21,4 @@ llm:
 serve:
   model_dir: ~/flash/models/gpt-oss-120b
   vllm_args: --max-model-len 16384
-  env: ~/flash/vllm-judge-env
+  env: ~/flash/vllm-env

@@ -9,6 +9,9 @@ Who does what (independent models, each from a different family):
             be the writer.
   finalize  only items that EVERY judge approved are kept. The test is written read-only, with a
             manifest (sha256, writer, judges, counts). No GPU.
+            It also writes <out>_review.csv for a clinician: each question and reference answer next to
+            the text it came from, with empty columns. The project plan wants a clinician to write
+            or verify every reference answer; two models agreeing is not that.
 
     python tools/make_open_test.py write --agent cardiology --articles <dir of .txt> --work <dir> \\
         --writer gpt_oss_120b_local --base-url http://127.0.0.1:30100/v1 [--per-article 2]
@@ -29,6 +32,7 @@ every item a judge could not judge, is counted in the summary; a missing verdict
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime
 import hashlib
 import json
@@ -40,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pdf2dataset import facts  # noqa: E402
 from pdf2dataset.common import _read_yaml, read_jsonl, sha256_text, write_jsonl  # noqa: E402
 from pdf2dataset.judge import refuse_same_model, verdict, verdicts  # noqa: E402
 from pdf2dataset.llm import LLMClient, LLMConfig, extract_json  # noqa: E402
@@ -47,6 +52,8 @@ from pdf2dataset.llm import LLMClient, LLMConfig, extract_json  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 # Pair types that make good open questions (verdict/abstain items test a format, not knowledge).
 SKIP_TYPES = {"verdict", "abstain"}
+# A note in the folder (a README.txt) is not an article: the writer would make up a question "from" it.
+MIN_ARTICLE_WORDS = 300
 WRITER = ("WRITE TEST ITEMS\nYou write exam questions for {domain} trainees. From the text below, write ONE "
           "question of this type: TYPE {t} ({how}). The question must test established {domain} knowledge "
           "that a specialist would know without the text. It must stand alone: never mention the text, the "
@@ -89,8 +96,13 @@ def write(a) -> None:
     work.mkdir(parents=True, exist_ok=True)
     rnd = random.Random(a.seed)
     jobs = []
+    too_short = []
     for f in sorted(Path(a.articles).expanduser().glob("*.txt")):
-        for k, w in enumerate(windows(f.read_text(encoding="utf-8", errors="ignore"), a.per_article)):
+        text = f.read_text(encoding="utf-8", errors="ignore")
+        if len(text.split()) < MIN_ARTICLE_WORDS:
+            too_short.append(f.name)
+            continue
+        for k, w in enumerate(windows(text, a.per_article)):
             jobs.append((f.stem, k, w, rnd.choice(sorted(types))))
 
     cache_path = work / "write_cache.jsonl"
@@ -127,13 +139,14 @@ def write(a) -> None:
         got = got if isinstance(got, list) else [got]
         it = got[0] if got and isinstance(got[0], dict) else {}
         q, ans = str(it.get("question", "")).strip(), str(it.get("answer", "")).strip()
-        if len(q.split()) < 5 or len(ans.split()) < 20 or BAN.search(q) or any(b.search(q) for b in banned_q):
+        if (len(q.split()) < 5 or len(ans.split()) < 20 or BAN.search(q) or any(b.search(q) for b in banned_q)
+                or facts.check(q, ans)):
             dropped += 1
             continue
         items.append({"id": f"{art}-{k}", "article": art, "type": t, "instruction": q, "response": ans,
                       "system": system, "context": text, "writer": llm.model})
     write_jsonl(work / "candidates.jsonl", items)
-    summary = {"articles": len({j[0] for j in jobs}), "windows": len(jobs), "writer_failed": failed,
+    summary = {"articles": len({j[0] for j in jobs}), "skipped_too_short": too_short, "windows": len(jobs), "writer_failed": failed,
                "dropped_by_rules": dropped, "candidates": len(items), "writer": llm.model}
     (work / "write_summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary))
@@ -177,6 +190,12 @@ def finalize(a) -> None:
         out.chmod(0o644)
     write_jsonl(out, [{k: v for k, v in it.items() if k != "context"} for it in kept])
     out.chmod(0o444)
+    with open(out.with_name(out.stem + "_review.csv"), "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)                              # opens in Excel; the last three columns are the clinician's
+        w.writerow(["id", "type", "question", "reference_answer", "article", "source_text",
+                    "correct_yes_no", "corrected_answer", "reviewer"])
+        for it in kept:
+            w.writerow([it["id"], it["type"], it["instruction"], it["response"], it["article"], it["context"], "", "", ""])
     sha = hashlib.sha256(out.read_bytes()).hexdigest()
     by_type = {}
     for it in kept:
