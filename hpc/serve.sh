@@ -45,6 +45,13 @@ serve_profile() {   # serve_profile <profile> <port> <log>
     echo "=== CUDA_VISIBLE_DEVICES $CUDA_VISIBLE_DEVICES -> $ids"
     export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$ids
   fi
+  # gpt-oss: vLLM 0.11 downloads a vocabulary file at the start, and GPU nodes have no internet.
+  # The model folder holds the same vocabulary, so the file is made from it (once, checksum compared).
+  if grep -q '"model_type": *"gpt_oss"' "$dir/config.json" 2>/dev/null; then
+    : "${TIKTOKEN_ENCODINGS_BASE:=$HOME/flash/.cache/tiktoken}"
+    python "$P2D/tools/harmony_vocab.py" "$dir" "$TIKTOKEN_ENCODINGS_BASE" || { echo "no vocabulary file for $prof"; exit 1; }
+    export TIKTOKEN_ENCODINGS_BASE
+  fi
   echo "=== $(date +%T) serving $prof ($name) from $dir on port $port: vllm $(vllm --version 2>/dev/null | tail -1)"
   # shellcheck disable=SC2086
   vllm serve "$dir" --served-model-name "$name" --port "$port" --gpu-memory-utilization 0.92 $args > "$log" 2>&1 &
