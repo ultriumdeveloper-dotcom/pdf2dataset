@@ -20,7 +20,12 @@ set -euo pipefail
 : "${JUDGE_LLM:=baichuan_m2_32b_local}"         # the profile that checks them
 : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
 J=${PBS_JOBID:-$$}; : "${PORT:=$((20000 + ${J%%[!0-9]*} % 10000))}"   # one port per job: two jobs can share a machine
-: "${SUB:=12}"                                  # sources judged side by side (4 requests each; a long book gets more)
+: "${SUB:=12}"                                  # sources judged side by side
+# Pairs each slice sends to the judge at once. It was 4: a book is ONE source, so its slice ran alone
+# for hours with 4 requests in flight and the GPU mostly idle (Pathology test, Dec 2026: killed at the
+# 10 h walltime). 16 x 12 slices stays well inside the profile's 1200 s request timeout.
+# A book too long for its slice gets more than this by itself (judge.py, judge_requests).
+: "${JUDGE_CONC:=16}"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 [ "$LLM" != "$JUDGE_LLM" ] || { echo "REFUSED: the judge ($JUDGE_LLM) may not be the model that wrote the pairs"; exit 1; }
 nvidia-smi -L
@@ -29,7 +34,7 @@ source "$P2D/hpc/serve.sh"
 serve_profile "$JUDGE_LLM" "$PORT" "$LOGS/validate_${AGENT}_${SHARD}.vllm.log"
 cd "$P2D"
 EXTRA="$LOGS/validate_${AGENT}_${SHARD}.extra.yaml"
-printf 'judge_llm:\n  base_url: http://127.0.0.1:%s/v1\nvalidate:\n  judge_concurrency: 4\n' "$PORT" > "$EXTRA"
+printf 'judge_llm:\n  base_url: http://127.0.0.1:%s/v1\nvalidate:\n  judge_concurrency: %s\n' "$PORT" "$JUDGE_CONC" > "$EXTRA"
 pids=()
 # The longest books are the first slices, so every job takes each NSHARD-th slice: the books go to different jobs.
 for k in $(seq 0 $((SUB - 1))); do

@@ -10,7 +10,7 @@
 
 doc_id: robbins_review_4e          # short unique name; used for output folders and pair ids
 agent: pathology                   # which configs/agents/<name>.yaml to use
-pdf: ~/flash/books/Robbins_Pathology_Edward_C_Klatt.pdf   # publisher-supplied or purchased copy only
+pdf: ~/flash/books/pathology/robbins_review_4e.txt   # set by add_book on 2026-12-26
 
 source:
   title: "Robbins and Cotran Review of Pathology"
@@ -22,7 +22,9 @@ source:
   approved_date: "2026-12-11"
   approval_note: "Owner's decision: use without a letter for an open-source, non-profit project; owner accepts the risk"
   permission_ref: ""               # fill in if a letter is obtained later, then set rights: permission
-  sha256: "9b2a3619774ee89d1c3d073b940e48f2529fa31536c99edd1e8bbd48cc496abe"   # 79,232,809 bytes
+  sha256: "0537911acb6d5133c65abfb4140c6debb494e6d77c64b45dc2e8d8406bd6c70b"
+  original_pdf_sha256: "9b2a3619774ee89d1c3d073b940e48f2529fa31536c99edd1e8bbd48cc496abe"   # the approved PDF (79,232,809 bytes)
+  text_extracted: "2026-12-26 on the laptop with pypdf 6.10.2 (pages before 14 left empty)"
 
 extract:
   first_page: 14                   # skip cover, copyright and contents pages

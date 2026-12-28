@@ -3,7 +3,7 @@
 # Baichuan, Mistral/BioMistral and gpt-oss, so its mistakes are unlikely to match the other
 # judge's. It is weaker in medicine than Baichuan: the grading sanity probe and the agreement
 # score (tools/open_results.py) show whether it can be trusted on a given test.
-# One 80 GB GPU. Needs a vLLM with the Olmo3 architecture: 0.35.0 in ~/flash/vllm-env lists it (looked up on
+# One 80 GB GPU. Needs a vLLM with the Olmo3 architecture: 0.11.0 in ~/flash/vllm-env (first_time_setup) lists it (looked up on
 # Pragya, 23 Dec 2026; confirm on the first serve), so no second environment is needed.
 # Download: bash hpc/hf_download.sh allenai/Olmo-3.1-32B-Think ~/flash/models/Olmo-3.1-32B-Think
 llm:

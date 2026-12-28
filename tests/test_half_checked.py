@@ -19,7 +19,7 @@ class HalfChecked(unittest.TestCase):
             for n in ("one", "two"):
                 (d / f"{n}.txt").write_text(TEXT)
                 p = d / f"{n}.yaml"
-                p.write_text(f"doc_id: {n}\nagent: pathology\npdf: {d / (n + '.txt')}\nsource: {{title: t, publisher: p, rights: open, "
+                p.write_text(f"doc_id: {n}\nagent: diagnosis\npdf: {d / (n + '.txt')}\nsource: {{title: t, publisher: p, rights: open, "
                              f"licence: CC BY, sha256: {__import__('hashlib').sha256(TEXT.encode()).hexdigest()}}}\n"
                              "extract: {mode: text, min_text_chars: 0}\n")
                 profiles.append(p)
@@ -29,15 +29,15 @@ class HalfChecked(unittest.TestCase):
             def run(*args):
                 code = ("import sys, pdf2dataset.common as c, pdf2dataset.__main__ as m; from pathlib import Path; "
                         "c.CONFIG_DIR = m.CONFIG_DIR = Path(sys.argv.pop(1)); m.main()")
-                return subprocess.run([sys.executable, "-c", code, str(self.config(d, profiles)), "batch", "--agent", "pathology", "--llm", "mock",
+                return subprocess.run([sys.executable, "-c", code, str(self.config(d, profiles)), "batch", "--agent", "diagnosis", "--llm", "mock",
                                        "--judge-llm", "mock_judge", "--out-root", str(d / "out"), "--keep-going", *args], cwd=ROOT, capture_output=True, text=True)
             r = run("--stages", "extract,chunk,generate,validate,split")
             self.assertEqual(r.returncode, 0, r.stderr[-1500:])
             self.assertIn("0 failed", r.stderr)
-            both = (d / "out/pathology/combined/train.jsonl").read_text()
+            both = (d / "out/diagnosis/combined/train.jsonl").read_text()
             self.assertIn('"doc_id": "one"', both)
             # article "one" now has pairs from an older judge, and its new verdicts are missing
-            src = d / "out/pathology/one"
+            src = d / "out/diagnosis/one"
             old = [json.loads(l) for l in open(src / "pairs.jsonl")]
             for f, rows in (("pairs.jsonl", [{**p, "judge": {"model": "old"}} for p in old]), ("judge_cache.jsonl", [])):
                 (src / f).write_text("".join(json.dumps(x) + "\n" for x in rows))
@@ -48,7 +48,7 @@ class HalfChecked(unittest.TestCase):
             self.assertLess(time.time() - t, 8, "it must not wait for a judge that is not running")
             r = run("--stages", "split")
             self.assertNotEqual(r.returncode, 0)
-            self.assertEqual((d / "out/pathology/combined/train.jsonl").read_text(), both, "nothing may be combined")
+            self.assertEqual((d / "out/diagnosis/combined/train.jsonl").read_text(), both, "nothing may be combined")
 
     def config(self, d: Path, profiles: list) -> Path:
         import shutil

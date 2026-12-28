@@ -74,13 +74,13 @@ class LongBook(unittest.TestCase):
             for name, parts in (("book", 24), ("article1", 1), ("article2", 1), ("article3", 1)):
                 t = text(name, parts); (d / f"{name}.txt").write_text(t)
                 (cfg / "sources" / f"{name}.yaml").write_text(
-                    f"doc_id: {name}\nagent: pathology\npdf: {d / (name + '.txt')}\nsource: {{title: t, publisher: p, rights: open, "
+                    f"doc_id: {name}\nagent: diagnosis\npdf: {d / (name + '.txt')}\nsource: {{title: t, publisher: p, rights: open, "
                     f"licence: CC BY, sha256: {hashlib.sha256(t.encode()).hexdigest()}}}\nextract: {{mode: text, min_text_chars: 0}}\n")
 
             def run(*args):
                 code = ("import sys, pdf2dataset.common as c, pdf2dataset.__main__ as m; from pathlib import Path; "
                         "c.CONFIG_DIR = m.CONFIG_DIR = Path(sys.argv.pop(1)); m.main()")
-                r = subprocess.run([sys.executable, "-c", code, str(cfg), "batch", "--agent", "pathology", "--llm", "mock",
+                r = subprocess.run([sys.executable, "-c", code, str(cfg), "batch", "--agent", "diagnosis", "--llm", "mock",
                                     "--out-root", str(d / "out"), *args], cwd=ROOT, capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr[-1500:])
             run("--stages", "extract,chunk,generate")
@@ -96,7 +96,7 @@ class LongBook(unittest.TestCase):
             self.assertGreaterEqual(peak[0], 10, "the book must not be checked 4 pairs at a time")
             self.assertLessEqual(peak[0], MOST_JUDGE_REQUESTS)
             self.assertLessEqual(peak[1], 4, "an article keeps the usual number")
-            self.assertTrue((d / "out/pathology/book/pairs.jsonl").exists())
+            self.assertTrue((d / "out/diagnosis/book/pairs.jsonl").exists())
 
 
 if __name__ == "__main__":
