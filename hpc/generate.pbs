@@ -20,7 +20,7 @@ set -euo pipefail
 : "${AGENT:?set AGENT}"; : "${SHARD:=0}"; : "${NSHARD:=1}"
 : "${LLM:=qwen3_32b_local}"      # the pair WRITER (a profile in configs/llm/)
 : "${OUT_ROOT:=$HOME/flash/datasets}"; : "${P2D:=$HOME/flash/pdf2dataset}"
-: "${PORT:=$((30000 + SHARD))}"
+J=${PBS_JOBID:-$$}; : "${PORT:=$((20000 + ${J%%[!0-9]*} % 10000))}"   # one port per job: two jobs can share a machine
 : "${MAX_PASSAGES:=0}"   # >0 caps passages per source (sources can override; 0 = no cap)
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 nvidia-smi -L

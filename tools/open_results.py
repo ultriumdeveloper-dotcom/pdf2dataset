@@ -96,7 +96,7 @@ def wilcoxon_p(d: list[float]) -> float | None:
     if var <= 0:
         return None
     z = (abs(w - mean) - 0.5) / math.sqrt(var)
-    return round(math.erfc(z / math.sqrt(2)), 4)
+    return round(min(1.0, math.erfc(z / math.sqrt(2))), 4)
 
 
 def bootstrap_ci(d: list[float], n_boot: int = 10000, seed: int = 0) -> tuple[float, float] | None:

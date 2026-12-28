@@ -1,0 +1,6 @@
+# topic	max_articles	NCBI PubMed Central query (review articles; open-access filter added by the collector)
+cell_injury	20	("cell injury"[ti] OR necrosis[ti] OR apoptosis[ti] OR ferroptosis[ti] OR pyroptosis[ti] OR necroptosis[ti]) AND review[pt]
+inflammation	20	(inflammation[ti] OR inflammatory[ti] OR "tissue repair"[ti] OR "wound healing"[ti] OR fibrosis[ti]) AND (mechanism*[tiab] OR pathogenesis[tiab]) AND review[pt]
+hemodynamics	20	(thrombosis[ti] OR embolism[ti] OR "shock"[ti] OR infarction[ti] OR edema[ti]) AND (pathophysiology[tiab] OR pathogenesis[tiab]) AND review[pt]
+immunopathology	20	(hypersensitivity[ti] OR autoimmun*[ti] OR amyloidosis[ti] OR immunodeficiency[ti]) AND pathogenesis[tiab] AND review[pt]
+neoplasia	20	(carcinogenesis[ti] OR "hallmarks of cancer"[ti] OR "tumor microenvironment"[ti] OR oncogene*[ti] OR "tumor suppressor"[ti]) AND review[pt]

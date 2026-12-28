@@ -14,7 +14,9 @@ mkdir -p "$DEST"
 curl -sf "https://huggingface.co/api/models/$REPO" | python3 -c '
 import json,sys
 for s in json.load(sys.stdin)["siblings"]:
-    print(s["rfilename"])' > "$DEST/.files"
+    f = s["rfilename"]
+    if not f.startswith(("original/", "metal/")):      # the same weights again in other formats (gpt-oss: 130 GB more)
+        print(f)' > "$DEST/.files"
 echo "$(wc -l < "$DEST/.files") files -> $DEST"
 cd "$DEST"
 xargs -P "$STREAMS" -I{} sh -c 'mkdir -p "$(dirname "{}")"; nice -n 10 curl -sfL -C - --retry 5 -o "{}" "https://huggingface.co/'"$REPO"'/resolve/main/{}" && echo "done {}"' < .files
