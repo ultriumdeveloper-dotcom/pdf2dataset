@@ -39,6 +39,7 @@ import re
 from collections import Counter, defaultdict
 
 from .common import read_jsonl, write_jsonl
+from .spelling import repair
 from .validate import STOP, WORD
 
 DEFAULTS = {"question_similarity": 0.7, "answer_similarity": 0.8, "min_answer_words": 5,
@@ -47,7 +48,13 @@ LETTERS = "ABCDE"
 
 
 def texts(r: dict) -> tuple[str, str]:
-    """(question text, answer text) of any record layout the pipeline uses."""
+    """(question text, answer text) of any record layout the pipeline uses, for comparing. The words that lost
+    their "rt" are put back on both sides, so a repaired training question still matches a test question that isn't."""
+    q, a = _texts(r)
+    return repair(q), repair(a)
+
+
+def _texts(r: dict) -> tuple[str, str]:
     if "opa" in r:                                                     # MedMCQA
         opts = [r.get(k, "") for k in ("opa", "opb", "opc", "opd")]
         q = f"{r['question']}\n" + "\n".join(f"{L}. {o}" for L, o in zip(LETTERS, opts))
