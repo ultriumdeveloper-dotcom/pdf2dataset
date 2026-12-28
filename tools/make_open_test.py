@@ -44,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pdf2dataset import facts  # noqa: E402
 from pdf2dataset.common import _read_yaml, read_jsonl, sha256_text, write_jsonl  # noqa: E402
 from pdf2dataset.judge import refuse_same_model, verdict, verdicts  # noqa: E402
 from pdf2dataset.llm import LLMClient, LLMConfig, extract_json  # noqa: E402
@@ -138,7 +139,8 @@ def write(a) -> None:
         got = got if isinstance(got, list) else [got]
         it = got[0] if got and isinstance(got[0], dict) else {}
         q, ans = str(it.get("question", "")).strip(), str(it.get("answer", "")).strip()
-        if len(q.split()) < 5 or len(ans.split()) < 20 or BAN.search(q) or any(b.search(q) for b in banned_q):
+        if (len(q.split()) < 5 or len(ans.split()) < 20 or BAN.search(q) or any(b.search(q) for b in banned_q)
+                or facts.check(q, ans)):
             dropped += 1
             continue
         items.append({"id": f"{art}-{k}", "article": art, "type": t, "instruction": q, "response": ans,

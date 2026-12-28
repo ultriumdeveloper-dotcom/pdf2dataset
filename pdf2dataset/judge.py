@@ -45,6 +45,10 @@ MAX_ERRORS_IN_A_ROW = 20          # the judge server is down: stop asking
 ASK_ATTEMPTS = 3                  # an unreadable reply is asked again this many times in all
 
 
+class NotChecked(SystemExit):
+    """Some pairs have no verdict from the judge yet, so they may not be used."""
+
+
 def verdict(p: str, v: dict) -> bool:
     return all(v.get(k) is True for k in KEYS[p])
 
@@ -66,11 +70,12 @@ def refuse_same_model(judge_model: str, writers: set[str], what: str = "these pa
 
 
 def verdicts(items: list[dict], context: Callable[[dict], str], llm_cfg: LLMConfig, cache_path: Path,
-             concurrency: int = 8, label: str = "judge") -> dict[str, dict]:
+             concurrency: int = 8, label: str = "judge", cache_only: bool = False) -> dict[str, dict]:
     """Two-pass verdicts for items {"pair_id", "question", "answer"}; context(item) gives the source text.
 
-    Returns {pair_id: {"a": verdict, "b": verdict}}. Raises SystemExit if any verdict is still
-    missing after the retries (the finished ones stay cached for the next run)."""
+    Returns {pair_id: {"a": verdict, "b": verdict}}. Raises NotChecked if any verdict is still
+    missing after the retries (the finished ones stay cached for the next run).
+    cache_only: use saved verdicts and ask nothing (the re-check on the login node, where no judge runs)."""
     client = LLMClient(llm_cfg)
     cache_path = Path(cache_path)
     cache = {c["key"]: c["v"] for c in read_jsonl(cache_path)} if cache_path.exists() else {}
@@ -103,12 +108,14 @@ def verdicts(items: list[dict], context: Callable[[dict], str], llm_cfg: LLMConf
             return
 
     jobs = [(item, p) for item in items for p in PASSES]
-    with ThreadPoolExecutor(concurrency) as ex:
-        list(ex.map(work, jobs))
+    if not cache_only:
+        with ThreadPoolExecutor(concurrency) as ex:
+            list(ex.map(work, jobs))
 
     missing = sum(request(item, p)[0] not in cache for item, p in jobs)
     if missing:
-        raise SystemExit(f"{label}: {missing} of {len(jobs)} checks have no verdict (last error: {last_error}). "
+        why = f" (last error: {last_error})" if last_error else ""
+        raise NotChecked(f"{label}: {missing} of {len(jobs)} checks have no verdict{why}. "
                          "Finished verdicts are cached; run again to do the rest. Nothing was written.")
     return {item["pair_id"]: {p: cache[request(item, p)[0]] for p in PASSES} for item in items}
 
@@ -121,7 +128,8 @@ def judge(in_path, passages_path, out_path, rejected_path, cfg: dict) -> dict:
 
     vs_all = verdicts(pairs, lambda pair: passages[pair["passage_id"]], llm_cfg,
                       Path(out_path).with_name("judge_cache.jsonl"),
-                      int(cfg.get("validate", {}).get("judge_concurrency", 8)))
+                      int(cfg.get("validate", {}).get("judge_concurrency", 8)),
+                      cache_only=bool(cfg.get("generate", {}).get("cache_only")))
     kept, rejected = [], []
     for pair in pairs:
         vs = vs_all[pair["pair_id"]]

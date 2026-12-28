@@ -7,6 +7,7 @@ reason is written to rejected.jsonl so a reviewer can see what was removed and w
   length      question and answer within the configured word limits
   grounded    every number in the answer appears in the source passage
               (the "zero unsourced values" rule: the model may not invent figures)
+  fact        no mistake that a published table can prove, e.g. "eGFR 45 is stage 3b" (facts.py)
   overlap     enough of the answer's content words come from the passage
   copied      the answer must not copy a long run of words from the passage
               (Blueprint 10.4.3: teach the fact without reproducing the source's wording)
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import re
 
+from . import facts
 from .common import log, read_jsonl, write_jsonl
 
 NUM = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?")
@@ -67,6 +69,9 @@ def validate(raw_path: str, passages_path: str, out_path: str, rejected_path: st
         src_nums = {n.replace(",", "") for n in NUM.findall(src + " " + q)}
         if any(n.replace(",", "") not in src_nums for n in NUM.findall(a)):
             reject(p, "grounded"); continue
+        # "verdict" pairs may quote a false claim on purpose, so the fact rules skip them.
+        if p["type"] != "verdict" and facts.check(q, a):
+            reject(p, "fact"); continue
         content = [w for w in WORD.findall(a.lower()) if w not in STOP and len(w) > 2]
         src_words = set(WORD.findall((src + " " + q).lower()))
         # An "I can't tell" answer names what is missing, so it cannot echo the passage.
