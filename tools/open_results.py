@@ -165,7 +165,7 @@ def combine(dirpath: Path, base: str, tag: str, judges: list[str]) -> dict:
     if agreement and min(v for k, v in agreement.items() if k in DIMS and v is not None) < 0.4:
         res.setdefault("warning", "")
         res["warning"] += " judges agree poorly (kappa < 0.4): have a clinician review the disagreements"
-    return res | {"_disagreements": disagreements}
+    return res | {"_disagreements": disagreements, "_per_question": mean_of_judges}
 
 
 def main() -> None:
@@ -177,7 +177,7 @@ def main() -> None:
     a = ap.parse_args()
     d = Path(a.dir).expanduser()
     res = combine(d, a.base, a.tag, a.judges)
-    dis = res.pop("_disagreements")
+    dis, per_question = res.pop("_disagreements"), res.pop("_per_question")
     out = Path(a.out).expanduser() if a.out else d / f"results_{a.tag}.json"
     out.write_text(json.dumps(res, indent=2))
     with open(d / f"disagreements_{a.tag}.jsonl", "w", encoding="utf-8") as f:
@@ -187,7 +187,8 @@ def main() -> None:
     for t in (a.base, a.tag):                     # gate.py format, one file per model
         (d / f"open_{test}_{t}.json").write_text(json.dumps({
             "mean_score_of_5": res["headline"][t], "safety_pct": res["safety_pct"][t],
-            "judges": a.judges, "test_sha256": res["test_sha256"], "paired_questions": res["paired_questions"]}))
+            "judges": a.judges, "test_sha256": res["test_sha256"], "paired_questions": res["paired_questions"],
+            "score_per_question": per_question[t]}))
     print(json.dumps(res, indent=2))
     if res["problems"]:
         raise SystemExit("FAILED: " + "; ".join(res["problems"]))

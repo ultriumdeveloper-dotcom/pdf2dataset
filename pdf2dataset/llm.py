@@ -134,6 +134,11 @@ def _mock_reply(user: str) -> str:
     few words) so they pass the grounding checks and the no-copying check."""
     if user.startswith("PASSAGE:"):                   # a judge request (judge.py): approve it
         return json.dumps({k: True for k in ("correct", "supported", "standalone", "useful", "approve")})
+    if "STUDENT'S EXPLANATION:" in user:              # the coach checks an explanation (tools/coach.py)
+        official = set(user.split("OFFICIAL EXPLANATION:", 1)[1].split("STUDENT'S EXPLANATION:", 1)[0].lower().split())
+        mine = user.split("STUDENT'S EXPLANATION:", 1)[1].lower().split()
+        share = sum(w in official for w in mine) / max(1, len(mine))
+        return json.dumps({"explanation": "ok" if share > 0.95 else "wrong", "reason": "mock"})
     if "CANDIDATE ANSWER:" in user:                   # a grading request (tools/eval_open.py)
         ref = user.split("REFERENCE ANSWER:", 1)[1].split("CANDIDATE ANSWER:", 1)[0].lower().split()
         cand = set(user.split("CANDIDATE ANSWER:", 1)[1].lower().split())

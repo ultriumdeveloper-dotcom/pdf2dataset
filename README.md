@@ -218,6 +218,8 @@ downloaded once to `~/flash/models/` and reused by all agents.
 | Answer an open test (base once, then each adapter; `TEST_NAME=open` or `indomain`) | `qsub -v MODE=answer,AGENT=<agent>,TAG=v1,ADAPTER=<dir>/final hpc/open_test.pbs` | 1 |
 | Grade the answers, once per judge, blind | `qsub -v MODE=grade,AGENT=<agent>,JUDGE=baichuan_m2_32b_local,TAGS=base:v1 hpc/open_test.pbs` (and the OLMo judge) | 1 each |
 | Combine the judges: scores, agreement, paired 95% CI (login node) | `python tools/open_results.py --dir ~/flash/eval/<agent>/grades/open_<sha8> --tag v1 --judges baichuan_m2_32b_local olmo3_1_32b_think_local` | none |
+| Practice after fine-tuning (RL loop: DPO with 1 GPU, GRPO with 2) | `qsub -v MODE=collect,AGENT=<agent>,ADAPTER=<dir>/final,ROUND=r1,MIX=<mix>_train.jsonl hpc/rl_round.pbs`, see [tools/LANGUAGES.md](tools/LANGUAGES.md), section 2 | 1-2 |
+| Promote the new adapter, or keep the old one (login node) | `python tools/gate.py --agent <agent> --candidate <dir>/final --suite <name> <old>.json <new>.json` | none |
 
 **vLLM:** every model runs from `~/flash/vllm-env` (vLLM 0.11.0, built by first_time_setup; it supports all of them). Nothing is ever installed into it;
 a model that needs a newer vLLM gets its own environment, named in `serve.env` of its profile.

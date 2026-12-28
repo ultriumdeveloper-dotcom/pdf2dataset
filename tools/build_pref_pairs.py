@@ -1,9 +1,12 @@
 """Preference pairs (chosen vs rejected answer to the same prompt) for DPO training.
 
 From the scored candidates of rl_collect.py: for every prompt, the best-scoring answer is "chosen" and
-the worst is "rejected", kept only when the gap is clear (--margin) and the chosen answer is itself
-acceptable (safe, right language, and for exam questions the right letter). Every pair records who
-judged it: rater="rule" (exam letter / rule checks only) or rater="ai" (Qwen grade involved).
+the worst is "rejected". A pair is kept only when the gap is clear (--margin) and the chosen answer is
+good in itself (--min-chosen): the right letter with a sound explanation, or an open answer without a
+mistake. The best of four bad answers is still a bad example. Answers the coach could not mark are left
+out. When several answers tie, the two of most similar length are taken, so the agent learns the medicine
+and not the length. Every pair records who judged it: rater="rule" (only the exam key and the rules) or
+rater="ai" (the coach marked one of the two answers).
 
 Doctor-rated pairs (blueprint 9.6.2, 15.4: "edit and approve" keeps the original and the edited
 text, the most valuable training signal) are merged with --clinician <file>, one JSON per line:
@@ -27,6 +30,7 @@ def main() -> None:
     ap.add_argument("--scored", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--margin", type=float, default=0.4)
+    ap.add_argument("--min-chosen", type=float, default=0.75, help="lowest reward of a chosen answer")
     ap.add_argument("--clinician")
     ap.add_argument("--max-per-reviewer", type=float, default=0.25, help="share of the clinician pairs")
     a = ap.parse_args()
@@ -36,11 +40,13 @@ def main() -> None:
         if not line.strip():
             continue
         r = json.loads(line)
-        cands = sorted(r["candidates"], key=lambda c: c["total"], reverse=True)
+        cands = sorted((c for c in r["candidates"] if c["total"] is not None), key=lambda c: c["total"], reverse=True)
         if len(cands) < 2:
-            why["fewer than 2 answers"] += 1
+            why["fewer than 2 marked answers"] += 1
             continue
-        best, worst = cands[0], cands[-1]
+        best, worst = min(((b, w) for b in cands if b["total"] == cands[0]["total"]
+                           for w in cands if w["total"] == cands[-1]["total"]),
+                          key=lambda t: abs(len(t[0]["text"]) - len(t[1]["text"])))
         p = best["parts"]
         if best["total"] - worst["total"] < a.margin:
             why["no clear winner"] += 1
@@ -51,12 +57,13 @@ def main() -> None:
         if r["kind"] == "mcq" and p.get("mcq", 0) < 1:
             why["no answer got the letter right"] += 1
             continue
-        if best["text"].strip() == worst["text"].strip():
-            why["identical"] += 1
+        if best["total"] < a.min_chosen:
+            why["best answer still has a mistake"] += 1
             continue
+        by_rule = r["kind"] == "mcq" and not best.get("grade") and not worst.get("grade")
         pairs.append({"system": r["system"], "instruction": r["instruction"], "chosen": best["text"],
                       "rejected": worst["text"], "kind": r["kind"], "lang": r.get("want_lang", "en"),
-                      "rater": "ai" if r["kind"] == "open" else "rule",
+                      "rater": "rule" if by_rule else "ai",
                       "reward_chosen": best["total"], "reward_rejected": worst["total"]})
 
     if a.clinician:
@@ -77,7 +84,8 @@ def main() -> None:
         for p in pairs:
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
     print(json.dumps({"pairs": len(pairs), "by_rater": Counter(p["rater"] for p in pairs),
-                      "by_kind": Counter(p["kind"] for p in pairs), "skipped": dict(why)}))
+                      "by_kind": Counter(p["kind"] for p in pairs), "skipped": dict(why),
+                      "mean_words": {k: round(sum(len(p[k].split()) for p in pairs) / max(1, len(pairs)), 1) for k in ("chosen", "rejected")}}))
 
 
 if __name__ == "__main__":

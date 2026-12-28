@@ -1,11 +1,20 @@
 #!/bin/bash
-# One round of the preference / RL loop for one agent, in two jobs (1 GPU each):
-#   C=$(qsub -v MODE=collect,AGENT=cardiology,ADAPTER=$HOME/flash/adapters/cardiology_v1/final,ROUND=r1 hpc/rl_round.pbs)
+# One round of the preference / RL loop for one agent, after fine-tuning. Two ways to train, same questions, same points:
+#
+#  DPO, two jobs with 1 GPU each:
+#   C=$(qsub -v MODE=collect,AGENT=cardiology,ADAPTER=$HOME/flash/adapters/cardiology_v2/final,ROUND=r1,MIX=<..>_train.jsonl hpc/rl_round.pbs)
 #   qsub -W depend=afterok:$C -v MODE=train,AGENT=cardiology,ADAPTER=...,ROUND=r1 hpc/rl_round.pbs
-# collect: pick prompts from TRAINING material -> the agent writes K answers each (vLLM + LoRA)
-#          -> Qwen3-32B grades open answers -> rule rewards -> preference pairs
+#  GRPO, one job with 2 GPUs (the agent and its server on one, the coach on the other):
+#   qsub -l select=1:ncpus=16:ngpus=2:mem=200gb -v MODE=grpo,AGENT=cardiology,ADAPTER=...,ROUND=g1,MIX=...,EXAM=... hpc/rl_round.pbs
+#
+# collect: practice questions -> the agent writes K answers each -> the coach marks them -> preference pairs
 # train  : DPO from the current adapter -> ~/flash/adapters/${AGENT}_${ROUND}/final
-# Then score the new adapter like any other and run tools/gate.py: it is promoted only if no suite regresses.
+# grpo   : practice questions -> answers, points and a small update, again and again -> the same folder name
+# Then score the new adapter like any other and run tools/gate.py.
+#
+# MIX   the training file the toolkit made (<name>_train.jsonl). Every practice question is compared with every test again.
+# EXAM  exam questions the agent was not fine-tuned on (tools/build_mcq.py --skip <MIX> ...). Without it: those in MIX.
+# COACH marks the practice answers. It may be neither the writer of the training answers nor a judge of the final test.
 #PBS -N rl_round
 #PBS -q standard
 #PBS -P ultrium.spons
@@ -13,47 +22,69 @@
 #PBS -l walltime=04:00:00
 #PBS -j oe
 set -euo pipefail
-: "${MODE:?set MODE (collect|train)}"; : "${AGENT:?set AGENT}"; : "${ADAPTER:?set ADAPTER}"; : "${ROUND:?set ROUND}"
+: "${MODE:?set MODE (collect|train|grpo)}"; : "${AGENT:?set AGENT}"; : "${ADAPTER:?set ADAPTER}"; : "${ROUND:?set ROUND}"
 : "${P2D:=$HOME/flash/pdf2dataset}"; : "${OUT_ROOT:=$HOME/flash/datasets}"
-: "${K:=4}"; : "${N_MCQ:=800}"; : "${N_OPEN:=800}"; : "${N_HINGLISH:=300}"; : "${LORA_RANK:=32}"
-: "${BETA:=0.1}"; : "${LR:=5e-6}"; : "${EPOCHS:=1}"
+: "${COACH:=gpt_oss_120b_local}"; : "${TRAIN_WRITER:=qwen3_32b_local}"; : "${EXAMINERS:=baichuan_m2_32b_local:olmo3_1_32b_think_local}"
+: "${K:=4}"; : "${N_MCQ:=800}"; : "${N_OPEN:=800}"; : "${N_HINGLISH:=300}"; : "${SEED:=1}"
+: "${BETA:=0.1}"; : "${LR:=5e-6}"; : "${EPOCHS:=1}"                                                   # DPO
+: "${STEPS:=200}"; : "${WATCH:=150}"; : "${GRPO_K:=8}"; : "${GRPO_LR:=1e-5}"; : "${GRPO_BETA:=0.05}"; : "${HOURS:=3.4}"   # GRPO
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 DIR="$OUT_ROOT/$AGENT/_rl/$ROUND"; mkdir -p "$DIR"
+J=${PBS_JOBID:-$$}; J=${J%%[!0-9]*}; PORT=$((20000 + J % 10000)); PORT2=$((30000 + J % 10000))         # two ports of our own
+source "$P2D/hpc/serve.sh"
 
-serve() {   # serve <port> <log> <vllm args...>
-  local port=$1 log=$2; shift 2
-  vllm serve "$@" --port "$port" > "$log" 2>&1 &
-  SERVER=$!
-  until curl -sf "http://127.0.0.1:$port/v1/models" >/dev/null; do
-    kill -0 $SERVER 2>/dev/null || { echo "model server failed"; tail -30 "$log"; exit 1; }
-    sleep 10
+for r in "$TRAIN_WRITER" ${EXAMINERS//:/ }; do
+  [ "$COACH" != "$r" ] || { echo "REFUSED: $COACH writes the training answers or marks the final test, so it can't be the coach"; exit 1; }
+done
+
+pick_questions() {   # pick_questions <exam questions> <open questions> <Hinglish questions> [more options]
+  : "${MIX:?set MIX (the training file, <name>_train.jsonl)}"
+  local locked="$OUT_ROOT/_locked_test/$AGENT" bench="$HOME/flash/benchmarks" tests=() f hing="$OUT_ROOT/$AGENT/_hinglish/hinglish_pairs.jsonl"
+  for f in "$locked/open_test.jsonl" "$locked/combined/test.jsonl" "$locked/indomain_test.jsonl" \
+           "$bench/medmcqa/dev.json" "$bench/medqa/test.json" "$bench/pubmedqa/test.json"; do
+    [ -s "$f" ] && tests+=("$f")
   done
-  echo "=== $(date +%T) server ready on $port"
+  local n_mcq=$1 n_open=$2 n_hing=$3; shift 3
+  [ -s "$hing" ] || hing=""
+  "$HOME/flash/vllm-env/bin/python" "$P2D/tools/rl_collect.py" items --agent "$AGENT" --mix "$MIX" ${EXAM:+--exam "$EXAM"} \
+      ${hing:+--hinglish "$hing"} --tests "${tests[@]}" --out "$DIR/items.jsonl" --seed "$SEED" \
+      --n-mcq "$n_mcq" --n-open "$n_open" --n-hinglish "$n_hing" "$@"
 }
 
 case "$MODE" in
   collect)
-    source "$HOME/flash/vllm-env/bin/activate"
-    cd "$P2D/tools"
-    python rl_collect.py items --agent "$AGENT" --out-root "$OUT_ROOT" --out "$DIR/items.jsonl" \
-           --n-mcq "$N_MCQ" --n-open "$N_OPEN" --n-hinglish "$N_HINGLISH"
-    serve 30200 "$DIR/agent.vllm.log" "$HOME/flash/models/BioMistral-7B" --served-model-name base \
-          --enable-lora --lora-modules agent="$ADAPTER" --max-lora-rank "$LORA_RANK" \
-          --max-model-len 4096 --gpu-memory-utilization 0.85
-    python rl_collect.py sample --items "$DIR/items.jsonl" --base-url http://127.0.0.1:30200/v1 --model agent \
+    pick_questions "$N_MCQ" "$N_OPEN" "$N_HINGLISH"
+    serve_agent "$ADAPTER" "$PORT" "$DIR/agent.vllm.log" 0.85
+    python "$P2D/tools/rl_collect.py" sample --items "$DIR/items.jsonl" --base-url "http://127.0.0.1:$PORT/v1" --model agent \
            --k "$K" --out "$DIR/candidates.jsonl"
     kill $SERVER; wait $SERVER 2>/dev/null || true; sleep 5
-    serve 30100 "$DIR/judge.vllm.log" "$HOME/flash/models/Qwen3-32B" --served-model-name Qwen/Qwen3-32B \
-          --max-model-len 8192 --gpu-memory-utilization 0.92
-    trap 'kill $SERVER 2>/dev/null || true' EXIT
-    python rl_collect.py judge --candidates "$DIR/candidates.jsonl" --base-url http://127.0.0.1:30100/v1 \
-           --out "$DIR/scored.jsonl"
-    python build_pref_pairs.py --scored "$DIR/scored.jsonl" --out "$DIR/pairs.jsonl" \
+    serve_profile "$COACH" "$PORT2" "$DIR/coach.vllm.log"
+    python "$P2D/tools/rl_collect.py" judge --candidates "$DIR/candidates.jsonl" --base-url "http://127.0.0.1:$PORT2/v1" \
+           --coach "$COACH" --not-coach "$TRAIN_WRITER" ${EXAMINERS//:/ } --out "$DIR/scored.jsonl"
+    python "$P2D/tools/build_pref_pairs.py" --scored "$DIR/scored.jsonl" --out "$DIR/pairs.jsonl" \
            ${CLINICIAN:+--clinician "$CLINICIAN"} ;;
   train)
     module load conda-2025/pytorch-gpu-2.9.1/py3.14
     source "$HOME/flash/biomistral-env/bin/activate"
     python "$P2D/tools/train_dpo.py" --adapter "$ADAPTER" --pairs "$DIR/pairs.jsonl" \
            --out "$HOME/flash/adapters/${AGENT}_${ROUND}" --beta "$BETA" --lr "$LR" --epochs "$EPOCHS" ;;
+  grpo)
+    gpu_numbers
+    IFS=, read -ra GPUS <<< "${CUDA_VISIBLE_DEVICES:-}"
+    [ "${#GPUS[@]}" -ge 2 ] || { echo "MODE=grpo needs 2 GPUs: qsub -l select=1:ncpus=16:ngpus=2:mem=200gb ..."; exit 1; }
+    "$HOME/flash/biomistral-env/bin/python" -c "import requests" || { echo "biomistral-env has no 'requests': build it with the toolkit (models.build_training_env)"; exit 1; }
+    # Exam questions only, unless N_OPEN is set for this job: their key was written by medical examiners.
+    pick_questions "${GRPO_N_MCQ:-3000}" "${GRPO_N_OPEN:-0}" 0 --watch "$WATCH" --out-watch "$DIR/watch_items.jsonl"
+    export CUDA_VISIBLE_DEVICES=${GPUS[1]}
+    serve_profile "$COACH" "$PORT2" "$DIR/coach.vllm.log"
+    export CUDA_VISIBLE_DEVICES=${GPUS[0]}
+    VLLM_ALLOW_RUNTIME_LORA_UPDATING=True serve_agent - "$PORT" "$DIR/agent.vllm.log" 0.40 --max-cpu-loras 2
+    ( module load conda-2025/pytorch-gpu-2.9.1/py3.14
+      source "$HOME/flash/biomistral-env/bin/activate"
+      python "$P2D/tools/train_grpo.py" --adapter "$ADAPTER" --items "$DIR/items.jsonl" --val "$DIR/watch_items.jsonl" \
+             --out "$HOME/flash/adapters/${AGENT}_${ROUND}" --policy-url "http://127.0.0.1:$PORT/v1" \
+             --coach "$COACH" --coach-url "http://127.0.0.1:$PORT2/v1" --steps "$STEPS" --k "$GRPO_K" --lr "$GRPO_LR" \
+             --beta "$GRPO_BETA" --max-hours "$HOURS" ) ;;
+  *) echo "unknown MODE $MODE"; exit 1 ;;
 esac
 echo "=== $(date +%T) RL_${MODE}_DONE"
