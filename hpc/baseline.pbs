@@ -2,6 +2,7 @@
 # Score a base model (and optionally an adapter) on MedMCQA dev, one subject. 1 GPU, ~20 min.
 #   qsub -v SUBJECT=Pathology,OUT=$HOME/flash/eval/baseline_pathology.json hpc/baseline.pbs
 #   qsub -v SUBJECT=Pathology,ADAPTER=$HOME/flash/adapters/pathology_v2/final,OUT=... hpc/baseline.pbs
+# EXPLAIN=1: the model explains first and then gives the letter (add it to -v; a different OUT, and allow more time).
 #PBS -N baseline
 #PBS -q standard
 #PBS -P ultrium.spons
@@ -15,4 +16,4 @@ module load conda-2025/pytorch-gpu-2.9.1/py3.14
 source "$HOME/flash/biomistral-env/bin/activate"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1
 python "$HOME/flash/pdf2dataset/tools/baseline_mcq.py" --model "$BASE" --medmcqa "$MEDMCQA" \
-       ${SUBJECT:+--subject "$SUBJECT"} --name "$NAME" --out "$OUT" ${ADAPTER:+--adapter "$ADAPTER"} ${WORDS:+--words} ${SYSTEM:+--system "$SYSTEM"}
+       ${SUBJECT:+--subject "$SUBJECT"} --name "$NAME" --out "$OUT" ${ADAPTER:+--adapter "$ADAPTER"} ${WORDS:+--words} ${EXPLAIN:+--explain} ${SYSTEM:+--system "$SYSTEM"}
